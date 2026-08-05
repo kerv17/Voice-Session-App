@@ -1,0 +1,31 @@
+import type { ExtractionResult } from './schema/extractionResult.schema'
+import type { DisambiguationCandidate } from './prompts/disambiguation.prompt'
+
+export interface ExtractionContext {
+  /** The new, unprocessed portion of the session transcript to extract from. */
+  transcriptSlice: string
+  /** Language hint from the STT step (e.g. "french", "english"), for prompt framing. */
+  language: string
+}
+
+export interface DisambiguationContext {
+  /** The name as it appeared in the transcript. */
+  candidateName: string
+  /** A sentence or two of surrounding context, for judgment. */
+  snippet: string
+  /** Existing entities heuristics couldn't confidently rule in or out. */
+  shortlist: DisambiguationCandidate[]
+}
+
+export interface DisambiguationResult {
+  /** Index into the shortlist, or null if this is a new entity. */
+  matchIndex: number | null
+  reason: string
+}
+
+export interface LLMProvider {
+  extract(context: ExtractionContext): Promise<ExtractionResult>
+  /** Last-resort entity resolution — only called when deterministic heuristics
+   * (matchHeuristics.ts) leave a genuine tie or no confident match. */
+  disambiguate(context: DisambiguationContext): Promise<DisambiguationResult>
+}

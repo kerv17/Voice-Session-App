@@ -1,0 +1,348 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { blobToMono16k } from '../audio'
+import type { TranscriptQuality } from '@shared/types'
+
+// Segments end on a detected pause rather than a blind timer, so cuts land between sentences
+// instead of through them. MIN prevents overly choppy segments on a quick breath; MAX is a
+// safety cap for continuous uninterrupted speech (a monologue with no pause at all).
+const SILENCE_MS = 700
+const MIN_SEGMENT_MS = 3000
+const MAX_SEGMENT_MS = 25000
+export const DEFAULT_SILENCE_LEVEL_THRESHOLD = 0.02
+// Visual scale for the level meter/threshold slider — real levels rarely exceed this, so
+// capping the displayed range here (rather than the full 0-1) keeps typical noise-floor and
+// speech-peak values visually spread out enough to actually compare against each other.
+export const METER_VISUAL_MAX = 0.3
+
+export interface TranscribedSegment {
+  text: string
+  detectedLanguage: string | null
+  durationMs: number
+  quality: TranscriptQuality
+}
+
+interface UseAudioCaptureOptions {
+  language: string
+  onTranscribed: (segment: TranscribedSegment) => void
+}
+
+/** Owns mic (+ optional system audio) capture, silence-boundary segmentation, and the
+ * transcribe-in-order queue — factored out of the debug-window UI (M1) so the same capture
+ * pipeline can also feed a live session (M4) without duplicating it. */
+export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOptions): {
+  recording: boolean
+  status: string
+  mics: MediaDeviceInfo[]
+  selectedMicId: string
+  setSelectedMicId: (id: string) => void
+  includeSystemAudio: boolean
+  setIncludeSystemAudio: (v: boolean) => void
+  systemAudioStatus: string | null
+  systemAudioLevel: number
+  queueDepth: number
+  silenceThreshold: number
+  setSilenceThreshold: (v: number) => void
+  liveLevel: number
+  start: () => Promise<void>
+  stop: () => void
+} {
+  const [recording, setRecording] = useState(false)
+  const [status, setStatus] = useState('Idle')
+  const languageRef = useRef(language)
+  languageRef.current = language
+
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([])
+  const [selectedMicId, setSelectedMicId] = useState<string>('')
+  const [includeSystemAudio, setIncludeSystemAudio] = useState(true)
+  const [systemAudioStatus, setSystemAudioStatus] = useState<string | null>(null)
+  const [systemAudioLevel, setSystemAudioLevel] = useState(0)
+  const [queueDepth, setQueueDepth] = useState(0)
+
+  const [silenceThreshold, setSilenceThreshold] = useState(DEFAULT_SILENCE_LEVEL_THRESHOLD)
+  const silenceThresholdRef = useRef(silenceThreshold)
+  silenceThresholdRef.current = silenceThreshold
+  const [liveLevel, setLiveLevel] = useState(0)
+
+  const onTranscribedRef = useRef(onTranscribed)
+  onTranscribedRef.current = onTranscribed
+
+  const micStreamRef = useRef<MediaStream | null>(null)
+  const systemStreamRef = useRef<MediaStream | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  // Only intervalId is ever read back — analyser/data live in the interval's own closure.
+  const levelMeterRef = useRef<{ intervalId: number } | null>(null)
+  const stopRequestedRef = useRef(false)
+
+  const refreshMicList = useCallback(async () => {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    // Chromium/Windows lists "default" and "communications" pseudo-entries alongside the real
+    // physical device (same hardware, different deviceId) — we already offer our own "Default
+    // microphone" option, so drop Chromium's duplicates rather than showing the same mic 2-3x.
+    const real = devices.filter(
+      (d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'
+    )
+    setMics(real)
+  }, [])
+
+  useEffect(() => {
+    void refreshMicList()
+    navigator.mediaDevices.addEventListener('devicechange', refreshMicList)
+    return () => navigator.mediaDevices.removeEventListener('devicechange', refreshMicList)
+  }, [refreshMicList])
+
+  const recordSegment = useCallback(
+    (stream: MediaStream, getLevel: () => number, getThreshold: () => number): Promise<Blob> => {
+      return new Promise((resolve) => {
+        const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 128000 })
+        const chunks: Blob[] = []
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data)
+        }
+        recorder.onstop = () => {
+          window.clearInterval(checkIntervalId)
+          resolve(new Blob(chunks, { type: recorder.mimeType }))
+        }
+        recorder.start()
+
+        const segmentStart = performance.now()
+        let lastLoudTime = segmentStart
+
+        const checkIntervalId = window.setInterval(() => {
+          if (recorder.state !== 'recording') return
+          const now = performance.now()
+          if (getLevel() > getThreshold()) lastLoudTime = now
+
+          const elapsed = now - segmentStart
+          const silenceDuration = now - lastLoudTime
+          const hitSilenceBoundary = elapsed >= MIN_SEGMENT_MS && silenceDuration >= SILENCE_MS
+          const hitMaxDuration = elapsed >= MAX_SEGMENT_MS
+
+          if (hitSilenceBoundary || hitMaxDuration || stopRequestedRef.current) {
+            recorder.stop()
+          }
+        }, 100)
+      })
+    },
+    []
+  )
+
+  const runLoop = useCallback(
+    async (stream: MediaStream) => {
+      // A dedicated analyser on the exact stream being recorded (mic, or mic+system mixed)
+      // drives silence detection — separate from the system-audio-only level meter above,
+      // which only reflects one of the two possible inputs being recorded.
+      const silenceCtx = new AudioContext()
+      const silenceAnalyser = silenceCtx.createAnalyser()
+      silenceAnalyser.fftSize = 512
+      silenceCtx.createMediaStreamSource(stream).connect(silenceAnalyser)
+      const silenceData = new Uint8Array(silenceAnalyser.frequencyBinCount)
+      const getLevel = (): number => {
+        silenceAnalyser.getByteTimeDomainData(silenceData)
+        let peak = 0
+        for (let i = 0; i < silenceData.length; i++) peak = Math.max(peak, Math.abs(silenceData[i] - 128))
+        return peak / 128
+      }
+      const getThreshold = (): number => silenceThresholdRef.current
+
+      // Drives the live level meter in the UI so the threshold slider can be tuned by eye
+      // against the actual signal — independent of the per-segment silence-check interval in
+      // recordSegment, which only cares about the boundary decision, not display.
+      const uiLevelIntervalId = window.setInterval(() => setLiveLevel(getLevel()), 100)
+
+      const queue: Blob[] = []
+      let capturing = true
+
+      // Records back-to-back segments without ever waiting on transcription — audio must
+      // never stop being captured just because a previous chunk is still being processed.
+      // Finished blobs go on a queue instead of being awaited inline here.
+      const captureLoop = (async () => {
+        while (!stopRequestedRef.current) {
+          const blob = await recordSegment(stream, getLevel, getThreshold)
+          if (stopRequestedRef.current) break
+          queue.push(blob)
+          setQueueDepth(queue.length)
+        }
+        capturing = false
+      })()
+
+      // Transcribes queued blobs strictly in order, one at a time — concurrent overlapping
+      // calls into the same Whisper pipeline aren't something we've verified is safe. If
+      // transcription can't keep up with the recording pace, the queue backs up rather than
+      // audio being dropped; queueDepth surfaces that backlog instead of hiding it. Keeps
+      // draining after Stop is pressed so a chunk already captured doesn't get discarded.
+      const processLoop = (async () => {
+        while (capturing || queue.length > 0) {
+          if (queue.length === 0) {
+            await new Promise((r) => setTimeout(r, 100))
+            continue
+          }
+          const blob = queue.shift()!
+          setQueueDepth(queue.length)
+
+          try {
+            setStatus(queue.length > 0 ? `Transcribing… (${queue.length} queued)` : 'Transcribing…')
+            const samples = await blobToMono16k(blob)
+            const result = await window.api.transcribeChunk({
+              samples,
+              sampleRate: 16000,
+              language: languageRef.current
+            })
+            // 'silence' (Whisper's bare "..." on a segment with no real speech) is dropped here
+            // entirely — nothing to show. 'hallucination' and 'normal' both still surface to the
+            // caller, which is responsible for displaying/greying them out appropriately.
+            if (result.text && result.quality !== 'silence') {
+              onTranscribedRef.current({
+                text: result.text,
+                detectedLanguage: result.detectedLanguage,
+                durationMs: result.durationMs,
+                quality: result.quality
+              })
+            }
+            setStatus('Listening…')
+          } catch (err) {
+            console.error('Transcription failed', err)
+            setStatus(`Error: ${(err as Error).message}`)
+          }
+        }
+      })()
+
+      try {
+        await Promise.all([captureLoop, processLoop])
+      } finally {
+        window.clearInterval(uiLevelIntervalId)
+        setLiveLevel(0)
+        void silenceCtx.close()
+      }
+    },
+    [recordSegment]
+  )
+
+  const cleanupStreams = useCallback(() => {
+    micStreamRef.current?.getTracks().forEach((t) => t.stop())
+    systemStreamRef.current?.getTracks().forEach((t) => t.stop())
+    if (levelMeterRef.current) window.clearInterval(levelMeterRef.current.intervalId)
+    void audioCtxRef.current?.close()
+    micStreamRef.current = null
+    systemStreamRef.current = null
+    audioCtxRef.current = null
+    levelMeterRef.current = null
+    setSystemAudioLevel(0)
+  }, [])
+
+  const start = useCallback(async () => {
+    // Set before any async work so a Stop click during permission negotiation below is
+    // observable once those promises resolve — otherwise start() has no way to notice the
+    // session was cancelled out from under it and would barrel ahead into a leaked stream.
+    stopRequestedRef.current = false
+    setStatus('Requesting microphone…')
+    const micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: selectedMicId ? { exact: selectedMicId } : undefined,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    })
+    micStreamRef.current = micStream
+    void refreshMicList() // labels are only populated once permission has been granted
+
+    let recordingStream: MediaStream = micStream
+    setSystemAudioStatus(null)
+    setSystemAudioLevel(0)
+
+    if (includeSystemAudio) {
+      try {
+        setStatus('Requesting system audio…')
+        // video:true is required by Electron's loopback-audio path even though we never use
+        // it — the video track is stopped immediately below and never rendered anywhere.
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+        displayStream.getVideoTracks().forEach((t) => t.stop())
+        const systemAudioTracks = displayStream.getAudioTracks()
+
+        if (systemAudioTracks.length > 0) {
+          systemStreamRef.current = displayStream
+          const audioCtx = new AudioContext()
+          audioCtxRef.current = audioCtx
+          await audioCtx.resume() // AudioContext can start suspended; silently drops all audio until resumed
+          const dest = audioCtx.createMediaStreamDestination()
+          audioCtx.createMediaStreamSource(micStream).connect(dest)
+          const systemSource = audioCtx.createMediaStreamSource(new MediaStream(systemAudioTracks))
+          systemSource.connect(dest)
+
+          // A track object existing doesn't mean it's carrying real audio (Windows loopback can
+          // silently return a "connected but silent" track, e.g. if the wrong endpoint got
+          // captured) — a live level meter is the only way to actually see signal is flowing,
+          // as opposed to just confirming a track reference was returned.
+          const analyser = audioCtx.createAnalyser()
+          analyser.fftSize = 512
+          systemSource.connect(analyser)
+          const data = new Uint8Array(analyser.frequencyBinCount)
+          const intervalId = window.setInterval(() => {
+            analyser.getByteTimeDomainData(data)
+            let peak = 0
+            for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i] - 128))
+            setSystemAudioLevel(peak / 128)
+          }, 200)
+          levelMeterRef.current = { intervalId }
+
+          recordingStream = dest.stream
+          setSystemAudioStatus(
+            `captured (${systemAudioTracks.length} track${systemAudioTracks.length > 1 ? 's' : ''}) — watch the level meter to confirm it's not silent`
+          )
+        } else {
+          setSystemAudioStatus('unavailable — getDisplayMedia returned no audio track; continuing with mic only')
+          console.warn('getDisplayMedia returned no audio track; continuing with mic only.')
+        }
+      } catch (err) {
+        setSystemAudioStatus(`failed — ${(err as Error).message} — continuing with mic only`)
+        console.warn('System audio capture failed, continuing with mic only.', err)
+      }
+    }
+
+    // Stop may have been clicked while we were still negotiating mic/system-audio permissions
+    // above — if so, tear down whatever was just acquired instead of starting a session nobody
+    // asked for anymore (stop() already ran once against an empty state and won't run again).
+    if (stopRequestedRef.current) {
+      cleanupStreams()
+      return
+    }
+
+    setRecording(true)
+    setStatus('Listening…')
+    setQueueDepth(0)
+    void runLoop(recordingStream)
+  }, [runLoop, refreshMicList, selectedMicId, includeSystemAudio, cleanupStreams])
+
+  const stop = useCallback(() => {
+    stopRequestedRef.current = true
+    cleanupStreams()
+    setRecording(false)
+    setStatus('Idle')
+  }, [cleanupStreams])
+
+  useEffect(() => {
+    return () => {
+      stopRequestedRef.current = true
+      cleanupStreams()
+    }
+  }, [cleanupStreams])
+
+  return {
+    recording,
+    status,
+    mics,
+    selectedMicId,
+    setSelectedMicId,
+    includeSystemAudio,
+    setIncludeSystemAudio,
+    systemAudioStatus,
+    systemAudioLevel,
+    queueDepth,
+    silenceThreshold,
+    setSilenceThreshold,
+    liveLevel,
+    start,
+    stop
+  }
+}

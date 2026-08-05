@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm --version)",
+      "Bash(cd \"/d/Tools/Voice Session App\" && rm -rf _scaffold_tmp && ls -la)",
+      "Bash(npm run *)",
+      "Bash(curl -sI https://huggingface.co)",
+      "Bash(curl -s \"https://huggingface.co/api/models/onnx-community/whisper-small\")",
+      "Bash(curl -s \"https://huggingface.co/api/models/onnx-community/whisper-small.en\" -o /dev/null -w \"%{http_code}\\\\n\")"
+    ]
+  }
+}

@@ -1,0 +1,210 @@
+import { useCallback, useRef, useState } from 'react'
+import { useAudioCapture, DEFAULT_SILENCE_LEVEL_THRESHOLD, METER_VISUAL_MAX } from '../hooks/useAudioCapture'
+import { useSessionStore } from '../state/sessionStore'
+import CampaignSelector from './CampaignSelector'
+import type { TranscriptLine } from './LiveTranscriptView'
+import type { TranscriptQuality } from '@shared/types'
+
+interface SessionControlsProps {
+  onTranscriptLine: (line: TranscriptLine) => void
+}
+
+/** Owns the whole session lifecycle from the UI side: starting/stopping both the backend
+ * session (SessionManager, via IPC) and mic capture together, and forwarding each transcribed
+ * segment to both the on-screen transcript and the backend's RollingTranscriptBuffer. */
+export default function SessionControls({ onTranscriptLine }: SessionControlsProps): React.JSX.Element {
+  const [language, setLanguage] = useState('french')
+  const [startError, setStartError] = useState<string | null>(null)
+  const nextIdRef = useRef(0)
+
+  const selectedCampaignId = useSessionStore((s) => s.selectedCampaignId)
+  const sessionNumber = useSessionStore((s) => s.sessionNumber)
+  const sessionActive = useSessionStore((s) => s.sessionActive)
+  const isDryRun = useSessionStore((s) => s.isDryRun)
+  const workingRoot = useSessionStore((s) => s.workingRoot)
+  const storeSessionStarted = useSessionStore((s) => s.sessionStarted)
+  const storeSessionStopped = useSessionStore((s) => s.sessionStopped)
+
+  const handleTranscribed = useCallback(
+    (segment: { text: string; detectedLanguage: string | null; durationMs: number; quality: TranscriptQuality }) => {
+      // 'silence' segments never reach here at all (filtered in useAudioCapture) — only
+      // 'normal' and 'hallucination' get displayed, the latter greyed out.
+      onTranscriptLine({
+        id: nextIdRef.current++,
+        text: segment.text,
+        detectedLanguage: segment.detectedLanguage,
+        durationMs: segment.durationMs,
+        timestamp: new Date(),
+        isHallucination: segment.quality === 'hallucination'
+      })
+      // A known hallucination is shown for transparency, but never fed into extraction.
+      if (segment.quality !== 'hallucination') {
+        void window.api.appendTranscript({ text: segment.text, language: segment.detectedLanguage ?? language })
+      }
+    },
+    [onTranscriptLine, nextIdRef, language]
+  )
+
+  const audio = useAudioCapture({ language, onTranscribed: handleTranscribed })
+
+  const startSession = useCallback(async () => {
+    setStartError(null)
+    if (!selectedCampaignId) {
+      setStartError('Select a campaign first')
+      return
+    }
+    try {
+      const info = await window.api.startSession({ campaignId: selectedCampaignId, sessionNumber })
+      storeSessionStarted(info)
+      await audio.start()
+    } catch (err) {
+      setStartError((err as Error).message)
+    }
+  }, [selectedCampaignId, sessionNumber, storeSessionStarted, audio])
+
+  const stopSession = useCallback(() => {
+    audio.stop()
+    void window.api.stopSession()
+    storeSessionStopped()
+  }, [audio, storeSessionStopped])
+
+  const [extracting, setExtracting] = useState(false)
+  const extractNow = useCallback(async () => {
+    setExtracting(true)
+    try {
+      await window.api.triggerExtraction()
+    } finally {
+      setExtracting(false)
+    }
+  }, [])
+
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <button onClick={sessionActive ? stopSession : startSession} style={{ padding: '8px 16px', fontSize: 14 }}>
+          {sessionActive ? 'Stop Session' : 'Start Session'}
+        </button>
+        <CampaignSelector disabled={sessionActive} />
+        <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={sessionActive}>
+          <option value="french">French</option>
+          <option value="english">English</option>
+        </select>
+        <select
+          value={audio.selectedMicId}
+          onChange={(e) => audio.setSelectedMicId(e.target.value)}
+          disabled={sessionActive}
+          style={{ maxWidth: 220 }}
+        >
+          <option value="">Default microphone</option>
+          {audio.mics.map((mic, i) => (
+            <option key={mic.deviceId} value={mic.deviceId}>
+              {mic.label || `Microphone ${i + 1}`}
+            </option>
+          ))}
+        </select>
+        <label style={{ fontSize: 13 }}>
+          <input
+            type="checkbox"
+            checked={audio.includeSystemAudio}
+            onChange={(e) => audio.setIncludeSystemAudio(e.target.checked)}
+            disabled={sessionActive}
+          />{' '}
+          Include system audio
+        </label>
+        {sessionActive && (
+          <button onClick={() => void extractNow()} disabled={extracting} style={{ padding: '4px 10px', fontSize: 12 }}>
+            {extracting ? 'Extracting…' : 'Extract now'}
+          </button>
+        )}
+        <span style={{ opacity: 0.7 }}>{audio.status}</span>
+        {sessionActive && audio.queueDepth > 0 && (
+          <span style={{ color: '#e5a94a' }}>
+            ⏳ {audio.queueDepth} chunk{audio.queueDepth > 1 ? 's' : ''} behind
+          </span>
+        )}
+      </div>
+
+      {startError && <div style={{ color: '#ff6b6b', fontSize: 12, marginTop: 6 }}>{startError}</div>}
+
+      {sessionActive && (
+        <div style={{ fontSize: 11, opacity: 0.7, marginTop: 6 }}>
+          {isDryRun ? 'Dry-run — writing to a scratch copy:' : 'LIVE — writing directly to the real vault:'}{' '}
+          <code>{workingRoot}</code>
+          {' · '}extraction runs automatically every ~100s, or click "Extract now" to force a cycle immediately
+        </div>
+      )}
+
+      <div style={{ marginTop: 12, fontSize: 12 }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ opacity: 0.7, minWidth: 170 }}>
+            Silence threshold: {audio.silenceThreshold.toFixed(3)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={METER_VISUAL_MAX}
+            step={0.002}
+            value={audio.silenceThreshold}
+            onChange={(e) => audio.setSilenceThreshold(Number(e.target.value))}
+            style={{ width: 220 }}
+          />
+          <span style={{ opacity: 0.5 }}>adjustable live, takes effect on the next check (~100ms)</span>
+        </label>
+        {audio.recording && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <span style={{ opacity: 0.6, minWidth: 170 }}>live level:</span>
+            <div style={{ position: 'relative', width: 220, height: 8, background: '#333', borderRadius: 4 }}>
+              <div
+                style={{
+                  width: `${Math.min(100, Math.round((audio.liveLevel / METER_VISUAL_MAX) * 100))}%`,
+                  height: '100%',
+                  borderRadius: 4,
+                  background: audio.liveLevel > audio.silenceThreshold ? '#4caf50' : '#555',
+                  transition: 'width 80ms linear'
+                }}
+              />
+              <div
+                title="Current silence threshold"
+                style={{
+                  position: 'absolute',
+                  top: -2,
+                  left: `${Math.min(100, (audio.silenceThreshold / METER_VISUAL_MAX) * 100)}%`,
+                  width: 2,
+                  height: 12,
+                  background: '#e5a94a'
+                }}
+              />
+            </div>
+            <span style={{ opacity: 0.6 }}>
+              {audio.liveLevel > audio.silenceThreshold ? 'above threshold (loud)' : 'below threshold (silent)'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {audio.systemAudioStatus && (
+        <div style={{ marginTop: 12, fontSize: 12, opacity: 0.8 }}>
+          <div>System audio: {audio.systemAudioStatus}</div>
+          {audio.recording && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+              <span style={{ opacity: 0.6 }}>level:</span>
+              <div style={{ width: 200, height: 8, background: '#333', borderRadius: 4, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    width: `${Math.round(audio.systemAudioLevel * 100)}%`,
+                    height: '100%',
+                    background: audio.systemAudioLevel > DEFAULT_SILENCE_LEVEL_THRESHOLD ? '#4caf50' : '#555',
+                    transition: 'width 100ms linear'
+                  }}
+                />
+              </div>
+              {audio.systemAudioLevel <= DEFAULT_SILENCE_LEVEL_THRESHOLD && (
+                <span style={{ color: '#e5a94a' }}>silent</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

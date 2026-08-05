@@ -1,0 +1,55 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import {
+  IPC_CHANNELS,
+  type TranscribeChunkRequest,
+  type TranscribeChunkResult,
+  type CampaignOption,
+  type StartSessionRequest,
+  type SessionStartedInfo,
+  type AppendTranscriptRequest,
+  type ProposalView,
+  type ApproveProposalRequest,
+  type ExtractionCycleEvent
+} from '@shared/types'
+
+const api = {
+  transcribeChunk: (request: TranscribeChunkRequest): Promise<TranscribeChunkResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TRANSCRIBE_CHUNK, request),
+
+  listCampaigns: (): Promise<CampaignOption[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_CAMPAIGNS),
+  startSession: (request: StartSessionRequest): Promise<SessionStartedInfo> =>
+    ipcRenderer.invoke(IPC_CHANNELS.START_SESSION, request),
+  stopSession: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.STOP_SESSION),
+  appendTranscript: (request: AppendTranscriptRequest): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APPEND_TRANSCRIPT, request),
+  triggerExtraction: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_EXTRACTION),
+  listProposals: (): Promise<ProposalView[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_PROPOSALS),
+  approveProposal: (request: ApproveProposalRequest): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APPROVE_PROPOSAL, request),
+  rejectProposal: (id: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.REJECT_PROPOSAL, id),
+
+  onExtractionCycle: (cb: (event: ExtractionCycleEvent) => void): (() => void) => {
+    const listener = (_: unknown, payload: ExtractionCycleEvent): void => cb(payload)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_EXTRACTION_CYCLE, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_EXTRACTION_CYCLE, listener)
+  },
+  onProposalApplied: (cb: (id: string) => void): (() => void) => {
+    const listener = (_: unknown, id: string): void => cb(id)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_PROPOSAL_APPLIED, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_PROPOSAL_APPLIED, listener)
+  },
+  onProposalRejected: (cb: (id: string) => void): (() => void) => {
+    const listener = (_: unknown, id: string): void => cb(id)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_PROPOSAL_REJECTED, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_PROPOSAL_REJECTED, listener)
+  },
+  onSessionError: (cb: (message: string) => void): (() => void) => {
+    const listener = (_: unknown, message: string): void => cb(message)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_SESSION_ERROR, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_SESSION_ERROR, listener)
+  }
+}
+
+contextBridge.exposeInMainWorld('api', api)
+
+export type Api = typeof api
