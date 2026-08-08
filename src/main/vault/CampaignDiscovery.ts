@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DEFAULT_LANGUAGE,
+  ITEM_FOLDER_CANDIDATES,
   LOCATION_FOLDER_CANDIDATES,
   NPC_FOLDER_CANDIDATES,
   PARTY_FOLDER_CANDIDATES,
@@ -75,6 +76,10 @@ export async function discoverCampaigns(
     const sessionJournalFolder =
       findFirstExisting(absoluteRoot, SESSION_JOURNAL_FOLDER_CANDIDATES) ?? SESSION_JOURNAL_FOLDER_CANDIDATES[0]
     const partyFolder = findFirstExisting(absoluteRoot, PARTY_FOLDER_CANDIDATES) ?? PARTY_FOLDER_CANDIDATES[0]
+    // Best-effort, unlike npc/location — a campaign with no unique-items folder is still a
+    // perfectly recognized campaign, it just has nothing to offer for that part of the prompt
+    // vocabulary picker.
+    const itemFolder = findFirstExisting(absoluteRoot, ITEM_FOLDER_CANDIDATES)
 
     results.push({
       recognized: true,
@@ -84,6 +89,7 @@ export async function discoverCampaigns(
         rootFolder,
         npcFolder,
         locationFolder,
+        itemFolder,
         partyFolder,
         sessionJournalFolder,
         // Relative to sessionJournalFolder (not the campaign root) — the writers join this

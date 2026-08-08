@@ -9,7 +9,13 @@ import {
   type AppendTranscriptRequest,
   type ProposalView,
   type ApproveProposalRequest,
-  type ExtractionCycleEvent
+  type ExtractionCycleEvent,
+  type PromptCandidates,
+  type PromptSelection,
+  type PromptBudget,
+  type TogglePromptEntityRequest,
+  type SetPromptCategoryRequest,
+  type SetMaxPromptTokensRequest
 } from '@shared/types'
 
 const api = {
@@ -27,6 +33,16 @@ const api = {
   approveProposal: (request: ApproveProposalRequest): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVE_PROPOSAL, request),
   rejectProposal: (id: string): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.REJECT_PROPOSAL, id),
+
+  listPromptCandidates: (): Promise<PromptCandidates> => ipcRenderer.invoke(IPC_CHANNELS.LIST_PROMPT_CANDIDATES),
+  getPromptSelection: (): Promise<PromptSelection> => ipcRenderer.invoke(IPC_CHANNELS.GET_PROMPT_SELECTION),
+  getPromptBudget: (): Promise<PromptBudget> => ipcRenderer.invoke(IPC_CHANNELS.GET_PROMPT_BUDGET),
+  togglePromptEntity: (request: TogglePromptEntityRequest): Promise<PromptBudget> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_PROMPT_ENTITY, request),
+  setPromptCategory: (request: SetPromptCategoryRequest): Promise<PromptBudget> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_PROMPT_CATEGORY, request),
+  setMaxPromptTokens: (request: SetMaxPromptTokensRequest): Promise<PromptBudget> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_MAX_PROMPT_TOKENS, request),
 
   onExtractionCycle: (cb: (event: ExtractionCycleEvent) => void): (() => void) => {
     const listener = (_: unknown, payload: ExtractionCycleEvent): void => cb(payload)

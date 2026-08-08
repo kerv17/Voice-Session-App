@@ -16,6 +16,9 @@ describe('discoverCampaigns', () => {
       // separator on Windows, so these aren't normalized to the OS separator.
       expect(campaignOne.profile.npcFolder).toBe('World Almanac/World/NPCs')
       expect(campaignOne.profile.locationFolder).toBe('World Almanac/World/Locations')
+      // The scratch fixture has no Items folder for this campaign — itemFolder is best-effort,
+      // unlike npc/location, so this must be null rather than failing discovery outright.
+      expect(campaignOne.profile.itemFolder).toBeNull()
     }
   })
 

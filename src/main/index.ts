@@ -3,7 +3,8 @@ import { app, shell, BrowserWindow, session, desktopCapturer } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcHandlers } from './ipc/handlers'
-import { LocalWhisperProvider } from './transcription/LocalWhisperProvider'
+import { LocalWhisperProvider, DEFAULT_MODEL } from './transcription/LocalWhisperProvider'
+import { PromptVocabulary } from './transcription/PromptVocabulary'
 import { SessionManager } from './session/SessionManager'
 import { GeminiProvider } from './llm/GeminiProvider'
 import { UnconfiguredLLMProvider } from './llm/UnconfiguredLLMProvider'
@@ -73,8 +74,9 @@ app.whenReady().then(() => {
     console.warn((err as Error).message)
     llm = new UnconfiguredLLMProvider((err as Error).message)
   }
-  const sessionManager = new SessionManager(loadAppConfig(), llm)
-  registerIpcHandlers(new LocalWhisperProvider(), sessionManager, mainWindow.webContents)
+  const promptVocabulary = new PromptVocabulary(DEFAULT_MODEL)
+  const sessionManager = new SessionManager(loadAppConfig(), llm, promptVocabulary)
+  registerIpcHandlers(new LocalWhisperProvider(), sessionManager, promptVocabulary, mainWindow.webContents)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

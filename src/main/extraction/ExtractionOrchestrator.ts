@@ -6,6 +6,7 @@ import type { NoteMatcher, MatchResult } from '../vault/NoteMatcher'
 import type { CliReferenceIndex, CliEntry } from '../vault/CliReferenceIndex'
 import type { MechanicCategory } from '../llm/schema/extractionResult.schema'
 import { readExistingNote } from '../vault/NoteWriter'
+import { buildKnownContextBlock } from '../llm/prompts/extraction.prompt'
 import { proposeNpcNote } from '../vault/writers/NpcNoteWriter'
 import { proposeLocationNote } from '../vault/writers/LocationNoteWriter'
 import { proposeInteractionNote } from '../vault/writers/InteractionNoteWriter'
@@ -64,7 +65,12 @@ export async function runExtractionCycle(
   language: string
 ): Promise<ExtractionCycleResult> {
   const { profile, campaignRootAbsolute, reader, matcher, cli, extractor } = ctx
-  const extraction = await extractor.extract({ transcriptSlice, language })
+  // Advance before building context so staleness is measured against previous cycles' activity,
+  // not proposals this cycle is about to touch.
+  session.beginCycle()
+  const { fresh, stale } = session.knownContextEntities()
+  const knownContext = buildKnownContextBlock(fresh, stale)
+  const extraction = await extractor.extract({ transcriptSlice, language, knownContext })
   const date = new Date().toISOString().slice(0, 10)
   const touched: TrackedProposal[] = []
 

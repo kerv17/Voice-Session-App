@@ -162,7 +162,7 @@ export class GeminiProvider implements LLMProvider {
   async extract(context: ExtractionContext): Promise<ExtractionResult> {
     const response = await this.client.models.generateContent({
       model: this.modelId,
-      contents: buildExtractionUserPrompt(context.transcriptSlice, context.language),
+      contents: buildExtractionUserPrompt(context.transcriptSlice, context.language, context.knownContext),
       config: {
         systemInstruction: buildExtractionSystemInstruction(),
         responseMimeType: 'application/json',

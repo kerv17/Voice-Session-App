@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import SessionControls from './components/SessionControls'
 import LiveTranscriptView, { type TranscriptLine } from './components/LiveTranscriptView'
 import ReviewQueue from './components/ReviewQueue'
+import PromptContextPanel from './components/PromptContextPanel'
 import { useSessionStore } from './state/sessionStore'
 
 export default function App(): React.JSX.Element {
@@ -14,6 +15,32 @@ export default function App(): React.JSX.Element {
   const mechanicLinks = useSessionStore((s) => s.mechanicLinks)
   const dateSuggestion = useSessionStore((s) => s.dateSuggestion)
   const sessionError = useSessionStore((s) => s.sessionError)
+  const setHallucinationOverride = useSessionStore((s) => s.setHallucinationOverride)
+
+  const toggleHallucination = useCallback(
+    (id: number) => {
+      const line = lines.find((l) => l.id === id)
+      if (!line) return
+      const nextIsHallucination = !line.isHallucination
+
+      // Remembered so future segments with this exact text are classified the same way
+      // automatically, without having to re-correct the same recurring mis-transcription
+      // every time it recurs — see SessionControls.tsx's handleTranscribed.
+      setHallucinationOverride(line.text, nextIsHallucination)
+
+      // Confirming a wrongly-flagged hallucination is real content: it was withheld from
+      // extraction at transcribe time, so forward it now — late is still useful, the next
+      // extraction cycle will pick it up. The reverse (marking previously-"normal" content AS a
+      // hallucination) is display-only: it was already forwarded when transcribed, and there's
+      // no way to retract it from a cycle that may have already run.
+      if (line.isHallucination && !nextIsHallucination) {
+        void window.api.appendTranscript({ text: line.text, language: line.detectedLanguage ?? 'french' })
+      }
+
+      setLines((prev) => prev.map((l) => (l.id === id ? { ...l, isHallucination: nextIsHallucination } : l)))
+    },
+    [lines, setHallucinationOverride]
+  )
 
   useEffect(() => {
     const offCycle = window.api.onExtractionCycle((event) => {
@@ -38,6 +65,8 @@ export default function App(): React.JSX.Element {
 
       <SessionControls onTranscriptLine={(line) => setLines((prev) => [...prev, line])} />
 
+      <PromptContextPanel />
+
       {sessionError && (
         <div style={{ color: '#ff6b6b', fontSize: 13, marginBottom: 12 }}>Session error: {sessionError}</div>
       )}
@@ -61,7 +90,7 @@ export default function App(): React.JSX.Element {
       <div style={{ display: 'flex', gap: 24 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h3 style={{ fontSize: 14, opacity: 0.7 }}>Transcript</h3>
-          <LiveTranscriptView lines={lines} />
+          <LiveTranscriptView lines={lines} onToggleHallucination={toggleHallucination} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h3 style={{ fontSize: 14, opacity: 0.7 }}>Review Queue</h3>

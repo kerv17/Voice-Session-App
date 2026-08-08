@@ -38,6 +38,7 @@ beforeEach(async () => {
     rootFolder: 'Campaigns/Test Campaign',
     npcFolder: 'NPCs',
     locationFolder: 'Locations',
+    itemFolder: null,
     partyFolder: 'The Party',
     sessionJournalFolder: 'Session Journals',
     combatLogSubfolder: 'Combat Logs',

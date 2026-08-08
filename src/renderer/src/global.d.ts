@@ -7,7 +7,13 @@ import type {
   AppendTranscriptRequest,
   ProposalView,
   ApproveProposalRequest,
-  ExtractionCycleEvent
+  ExtractionCycleEvent,
+  PromptCandidates,
+  PromptSelection,
+  PromptBudget,
+  TogglePromptEntityRequest,
+  SetPromptCategoryRequest,
+  SetMaxPromptTokensRequest
 } from '@shared/types'
 
 declare global {
@@ -22,6 +28,12 @@ declare global {
       listProposals: () => Promise<ProposalView[]>
       approveProposal: (request: ApproveProposalRequest) => Promise<void>
       rejectProposal: (id: string) => Promise<void>
+      listPromptCandidates: () => Promise<PromptCandidates>
+      getPromptSelection: () => Promise<PromptSelection>
+      getPromptBudget: () => Promise<PromptBudget>
+      togglePromptEntity: (request: TogglePromptEntityRequest) => Promise<PromptBudget>
+      setPromptCategory: (request: SetPromptCategoryRequest) => Promise<PromptBudget>
+      setMaxPromptTokens: (request: SetMaxPromptTokensRequest) => Promise<PromptBudget>
       onExtractionCycle: (cb: (event: ExtractionCycleEvent) => void) => () => void
       onProposalApplied: (cb: (id: string) => void) => () => void
       onProposalRejected: (cb: (id: string) => void) => () => void

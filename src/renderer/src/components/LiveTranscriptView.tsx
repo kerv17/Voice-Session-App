@@ -7,20 +7,37 @@ export interface TranscriptLine {
    * approximately (segment start minus recording/transcription latency isn't tracked). */
   timestamp: Date
   /** A known Whisper silence-hallucination (e.g. "...", "Thank you.") — shown greyed out rather
-   * than hidden, so it's clear something was detected and deliberately excluded, not just missing. */
+   * than hidden, so it's clear something was detected and deliberately excluded, not just missing.
+   * Editable: classification is a heuristic guess, not a certainty, so every line is clickable to
+   * flip it in either direction, no confirmation dialog — see App.tsx's toggleHallucination. */
   isHallucination: boolean
 }
 
-export default function LiveTranscriptView({ lines }: { lines: TranscriptLine[] }): React.JSX.Element {
+interface LiveTranscriptViewProps {
+  lines: TranscriptLine[]
+  onToggleHallucination: (id: number) => void
+}
+
+export default function LiveTranscriptView({
+  lines,
+  onToggleHallucination
+}: LiveTranscriptViewProps): React.JSX.Element {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       {lines.map((line) => (
         <div
           key={line.id}
+          onClick={() => onToggleHallucination(line.id)}
+          title={
+            line.isHallucination
+              ? 'Click to confirm this is real speech (will be sent to extraction)'
+              : 'Click to mark as a hallucination (excludes it from extraction)'
+          }
           style={{
             borderLeft: `3px solid ${line.isHallucination ? '#555' : '#4a9eff'}`,
             paddingLeft: 8,
-            opacity: line.isHallucination ? 0.4 : 1
+            opacity: line.isHallucination ? 0.4 : 1,
+            cursor: 'pointer'
           }}
         >
           <div style={{ fontSize: 11, opacity: 0.6 }}>

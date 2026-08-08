@@ -1,6 +1,37 @@
 import { useState } from 'react'
 import { useSessionStore } from '../state/sessionStore'
+import { diffLines } from '../lineDiff'
 import type { ProposalView } from '@shared/types'
+
+function DiffView({ previous, next }: { previous: string; next: string }): React.JSX.Element {
+  const lines = diffLines(previous, next)
+  return (
+    <pre
+      style={{
+        whiteSpace: 'pre-wrap',
+        background: '#141414',
+        padding: 8,
+        borderRadius: 4,
+        marginTop: 6,
+        fontSize: 12,
+        maxHeight: 240,
+        overflow: 'auto'
+      }}
+    >
+      {lines.map((line, i) => {
+        const prefix = line.type === 'add' ? '+ ' : line.type === 'remove' ? '- ' : '  '
+        const color = line.type === 'add' ? '#4caf50' : line.type === 'remove' ? '#ff6b6b' : undefined
+        const background =
+          line.type === 'add' ? 'rgba(76, 175, 80, 0.12)' : line.type === 'remove' ? 'rgba(255, 107, 107, 0.12)' : undefined
+        return (
+          <div key={i} style={{ color, background }}>
+            {prefix + line.text}
+          </div>
+        )
+      })}
+    </pre>
+  )
+}
 
 function ProposalCard({ proposal }: { proposal: ProposalView }): React.JSX.Element {
   const removeProposal = useSessionStore((s) => s.removeProposal)
@@ -52,24 +83,27 @@ function ProposalCard({ proposal }: { proposal: ProposalView }): React.JSX.Eleme
       </div>
       <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{proposal.displayPath}</div>
       <button onClick={() => setExpanded((e) => !e)} style={{ fontSize: 11, marginTop: 6 }}>
-        {expanded ? 'Hide content' : 'Show content'}
+        {expanded ? 'Hide content' : proposal.previousContent !== undefined ? 'Show diff' : 'Show content'}
       </button>
-      {expanded && (
-        <pre
-          style={{
-            whiteSpace: 'pre-wrap',
-            background: '#141414',
-            padding: 8,
-            borderRadius: 4,
-            marginTop: 6,
-            fontSize: 12,
-            maxHeight: 240,
-            overflow: 'auto'
-          }}
-        >
-          {proposal.content}
-        </pre>
-      )}
+      {expanded &&
+        (proposal.previousContent !== undefined ? (
+          <DiffView previous={proposal.previousContent} next={proposal.content} />
+        ) : (
+          <pre
+            style={{
+              whiteSpace: 'pre-wrap',
+              background: '#141414',
+              padding: 8,
+              borderRadius: 4,
+              marginTop: 6,
+              fontSize: 12,
+              maxHeight: 240,
+              overflow: 'auto'
+            }}
+          >
+            {proposal.content}
+          </pre>
+        ))}
       {error && <div style={{ color: '#ff6b6b', fontSize: 12, marginTop: 4 }}>{error}</div>}
       <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
         <button onClick={approve} disabled={busy} style={{ padding: '4px 10px' }}>

@@ -52,6 +52,7 @@ export function proposeSessionJournalNote(input: SessionJournalInput): ProposedC
     action: 'update',
     path,
     content: stringifyNote(data, body),
-    summary: `Append ${input.bullets.length} bullet(s) to session ${input.sessionNumber} journal`
+    summary: `Append ${input.bullets.length} bullet(s) to session ${input.sessionNumber} journal`,
+    previousContent: stringifyNote(input.existing.data, input.existing.body)
   }
 }

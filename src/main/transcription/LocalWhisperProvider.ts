@@ -7,7 +7,9 @@ import type { TranscribeOptions, TranscriptionProvider, TranscriptionResult } fr
 // speed for a substantial multilingual accuracy jump and is still CPU-viable per chunk. On a
 // GPU-equipped machine (device 'dml'/'cuda'), a larger model such as whisper-medium or
 // large-v3-turbo becomes viable at similar latency — pass a bigger modelId in that case.
-const DEFAULT_MODEL = 'onnx-community/whisper-small'
+// Exported so PromptVocabulary can load the exact same tokenizer this provider transcribes
+// with — token ids from a mismatched tokenizer would be meaningless (or wrong) to inject.
+export const DEFAULT_MODEL = 'onnx-community/whisper-small'
 
 export type WhisperDevice = 'auto' | 'cpu' | 'dml' | 'cuda'
 
@@ -94,6 +96,7 @@ export class LocalWhisperProvider implements TranscriptionProvider {
         id,
         samples,
         language: options.language,
+        promptTokenIds: options.promptTokenIds,
         modelId: this.modelId,
         device: this.device
       })

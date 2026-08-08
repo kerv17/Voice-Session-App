@@ -13,6 +13,9 @@ export interface ProposedChange {
   content: string
   /** Human-readable one-liner, e.g. for a future review UI. */
   summary: string
+  /** File content as it stood on disk before this proposal, for update proposals — lets the
+   * review UI diff old vs. new. Absent for 'create' (there's nothing to diff against). */
+  previousContent?: string
 }
 
 export async function readExistingNote(path: string): Promise<ParsedNote | null> {
@@ -100,6 +103,7 @@ export function proposeEntityNote(input: EntityNoteInput): ProposedChange {
     action: 'update',
     path: input.matchResult.targetPath,
     content: stringifyNote(data, body),
-    summary: `Update ${input.kind} "${input.matchResult.displayName}"${factsText ? ' (append session facts)' : ' (no new facts)'}`
+    summary: `Update ${input.kind} "${input.matchResult.displayName}"${factsText ? ' (append session facts)' : ' (no new facts)'}`,
+    previousContent: input.existing ? stringifyNote(input.existing.data, input.existing.body) : undefined
   }
 }

@@ -66,6 +66,7 @@ export function proposeCombatLogNote(input: CombatLogInput): ProposedChange {
     action: 'update',
     path,
     content: stringifyNote(input.existing.data, body),
-    summary: `Append ${input.events.length} encounter${input.events.length === 1 ? '' : 's'} to session ${input.sessionNumber} combat log`
+    summary: `Append ${input.events.length} encounter${input.events.length === 1 ? '' : 's'} to session ${input.sessionNumber} combat log`,
+    previousContent: stringifyNote(input.existing.data, input.existing.body)
   }
 }

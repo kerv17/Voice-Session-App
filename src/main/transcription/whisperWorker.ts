@@ -5,10 +5,33 @@
 import { parentPort } from 'node:worker_threads'
 import type { TranscriptQuality } from '@shared/types'
 
-type AsrPipeline = (
+// The prompt-conditioning path below reaches into a couple of underscore-prefixed methods that
+// aren't part of @huggingface/transformers' documented public API — verified working against
+// the installed version (see modeling_whisper.js), but these could change on a future upgrade
+// without a major version bump. Typed narrowly here (just what's actually used) rather than
+// importing the library's real types, so a breaking change surfaces as a clear runtime warning +
+// graceful fallback (runPromptedInference catches and returns null) instead of a silent miscompile.
+interface AsrModelInternals {
+  _prepare_generation_config: (generationConfig: unknown, kwargs: Record<string, unknown>) => Record<string, unknown>
+  _retrieve_init_tokens: (generationConfig: Record<string, unknown>) => number[]
+  generate: (options: Record<string, unknown>) => Promise<{ [index: number]: { tolist: () => (number | bigint)[] } }>
+}
+interface AsrTokenizerInternals {
+  convert_tokens_to_ids: (tokens: string[]) => (number | undefined)[]
+  decode: (tokens: (number | bigint)[], options?: { skip_special_tokens?: boolean }) => string
+}
+interface AsrProcessorInternals {
+  (audio: Float32Array): Promise<{ input_features: unknown }>
+}
+
+type AsrPipeline = ((
   audio: Float32Array,
   options?: Record<string, unknown>
-) => Promise<{ text: string; language?: string }>
+) => Promise<{ text: string; language?: string }>) & {
+  model: AsrModelInternals
+  tokenizer: AsrTokenizerInternals
+  processor: AsrProcessorInternals
+}
 
 type WhisperDevice = 'auto' | 'cpu' | 'dml' | 'cuda'
 
@@ -16,6 +39,9 @@ interface TranscribeRequest {
   id: number
   samples: Float32Array
   language: string
+  /** Pre-tokenized vault vocabulary (NPC/Location/Item names) to bias this transcription
+   * toward — see PromptVocabulary in main. Undefined/empty means no injected context. */
+  promptTokenIds?: number[]
   modelId: string
   device: WhisperDevice
 }
@@ -115,13 +141,65 @@ export function classifyTranscript(text: string): TranscriptQuality {
   return KNOWN_HALLUCINATION_PHRASES.has(bare) ? 'hallucination' : 'normal'
 }
 
+// Whisper's own mechanism for "prompt engineering" (OpenAI calls it initial_prompt): a
+// <|startofprev|> token followed by prompt token ids, prepended before the normal
+// <|startoftranscript|>/language/task/<|notimestamps|> sequence. The convenient `prompt_ids`
+// generation-config option this library documents doesn't actually do anything in this version
+// (nothing reads it — verified by inspection), so this rebuilds that sequence by hand using the
+// same internal methods the library itself uses to build the normal sequence.
+//
+// Calling the high-level pipeline (transcriber(samples, {decoder_input_ids})) for this ALMOST
+// worked, but the pipeline decodes the model's ENTIRE returned sequence — which starts from
+// whatever decoder_input_ids you gave it — with no way to know which of those tokens were our
+// injected prefix versus newly generated. Verified against the real model: a 2-name prompt
+// ("Antarès, Stellarius") on pure silence decoded to literally "Antarès, Stellarius Stellarius"
+// — the prompt text echoed back verbatim as if it had been transcribed, not just a bias toward
+// those words. Calling model.generate() directly and slicing off exactly `decoderInputIds.length`
+// tokens before decoding fixes this: same silent input decodes to just " Stellarius" — a much
+// smaller (though not zero) hallucination, and the real fix for the bug the echoing was.
+async function runPromptedInference(
+  transcriber: AsrPipeline,
+  samples: Float32Array,
+  language: string,
+  promptTokenIds: number[]
+): Promise<string | null> {
+  try {
+    const [startOfPrevId] = transcriber.tokenizer.convert_tokens_to_ids(['<|startofprev|>'])
+    if (startOfPrevId === undefined) return null
+    const generationConfig = transcriber.model._prepare_generation_config(null, { language, task: 'transcribe' })
+    const initTokens = transcriber.model._retrieve_init_tokens(generationConfig)
+    const decoderInputIds = [startOfPrevId, ...promptTokenIds, ...initTokens]
+
+    const inputs = await transcriber.processor(samples)
+    const output = await transcriber.model.generate({
+      inputs: inputs.input_features,
+      decoder_input_ids: decoderInputIds,
+      language,
+      task: 'transcribe'
+    })
+    const fullSequence = output[0].tolist()
+    const newTokensOnly = fullSequence.slice(decoderInputIds.length)
+    return transcriber.tokenizer.decode(newTokensOnly, { skip_special_tokens: true }).trim()
+  } catch (err) {
+    console.warn('whisperWorker: prompt-conditioned inference failed, transcribing without it.', err)
+    return null
+  }
+}
+
 async function runInference(
   transcriber: AsrPipeline,
   samples: Float32Array,
-  language: string
+  language: string,
+  promptTokenIds: number[] | undefined
 ): Promise<{ text: string; detectedLanguage: string; quality: TranscriptQuality }> {
-  const output = await transcriber(samples, { task: 'transcribe', language })
-  const text = output.text.trim()
+  let text: string | null = null
+  if (promptTokenIds && promptTokenIds.length > 0) {
+    text = await runPromptedInference(transcriber, samples, language, promptTokenIds)
+  }
+  if (text === null) {
+    const output = await transcriber(samples, { task: 'transcribe', language })
+    text = output.text.trim()
+  }
   return { text, detectedLanguage: language, quality: classifyTranscript(text) }
 }
 
@@ -130,7 +208,7 @@ parentPort?.on('message', async (req: TranscribeRequest) => {
   try {
     const transcriber = await getPipeline(req.modelId, req.device)
     try {
-      const result = await runInference(transcriber, req.samples, req.language)
+      const result = await runInference(transcriber, req.samples, req.language, req.promptTokenIds)
       response.text = result.text
       response.detectedLanguage = result.detectedLanguage
       response.quality = result.quality
@@ -143,7 +221,7 @@ parentPort?.on('message', async (req: TranscribeRequest) => {
       fellBackToCpu = true
       pipelinePromise = createPipeline(req.modelId, req.device, true)
       const cpuTranscriber = await pipelinePromise
-      const result = await runInference(cpuTranscriber, req.samples, req.language)
+      const result = await runInference(cpuTranscriber, req.samples, req.language, req.promptTokenIds)
       response.text = result.text
       response.detectedLanguage = result.detectedLanguage
       response.quality = result.quality

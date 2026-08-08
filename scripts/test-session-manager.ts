@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GeminiProvider } from '../src/main/llm/GeminiProvider'
 import { SessionManager } from '../src/main/session/SessionManager'
+import { PromptVocabulary } from '../src/main/transcription/PromptVocabulary'
+import { DEFAULT_MODEL } from '../src/main/transcription/LocalWhisperProvider'
 import type { AppConfig } from '../src/main/config/AppConfig'
 import type { ExtractionCycleEvent } from '../src/shared/types'
 
@@ -45,7 +47,7 @@ async function main(): Promise<void> {
     writeMode: 'dryrun',
     cliRootPath: REAL_CLI_ROOT
   }
-  const manager = new SessionManager(appConfig, new GeminiProvider())
+  const manager = new SessionManager(appConfig, new GeminiProvider(), new PromptVocabulary(DEFAULT_MODEL))
 
   manager.on('proposals', (_e: ExtractionCycleEvent) => {})
   manager.on('error', (msg: string) => console.error('SessionManager error:', msg))

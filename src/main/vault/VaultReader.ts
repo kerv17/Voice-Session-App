@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { basename, join, relative } from 'node:path'
 import { parseNote } from './frontmatter'
 import { walkMarkdownFiles } from './walkMarkdownFiles'
+import { buildEntityTree } from './EntityTree'
 import type { CampaignProfile } from './campaignProfiles.default'
+import type { PromptTreeNode } from '@shared/types'
 
 export interface VaultEntity {
   name: string
@@ -19,6 +21,7 @@ export interface VaultEntity {
 export class VaultReader {
   private npcs: VaultEntity[] | null = null
   private locations: VaultEntity[] | null = null
+  private items: VaultEntity[] | null = null
 
   constructor(
     private readonly vaultRootPath: string,
@@ -37,6 +40,17 @@ export class VaultReader {
       this.locations = await this.indexFolder(join(this.campaign.rootFolder, this.campaign.locationFolder))
     }
     return this.locations
+  }
+
+  /** Empty if this campaign has no itemFolder — a missing folder to index from, same as
+   * walkMarkdownFiles' existing behavior for any not-yet-existing directory. */
+  async indexItems(): Promise<VaultEntity[]> {
+    if (!this.items) {
+      this.items = this.campaign.itemFolder
+        ? await this.indexFolder(join(this.campaign.rootFolder, this.campaign.itemFolder))
+        : []
+    }
+    return this.items
   }
 
   /** Patches the in-memory index after a write, so the next match in this session sees it
@@ -80,6 +94,25 @@ export class VaultReader {
 
   locationFolderAbsolute(): string {
     return join(this.vaultRootPath, this.campaign.rootFolder, this.campaign.locationFolder)
+  }
+
+  /** Null if this campaign has no itemFolder — nothing to build a path against. */
+  itemFolderAbsolute(): string | null {
+    return this.campaign.itemFolder ? join(this.vaultRootPath, this.campaign.rootFolder, this.campaign.itemFolder) : null
+  }
+
+  async npcTree(): Promise<PromptTreeNode[]> {
+    return buildEntityTree(await this.indexNpcs(), this.npcFolderAbsolute())
+  }
+
+  async locationTree(): Promise<PromptTreeNode[]> {
+    return buildEntityTree(await this.indexLocations(), this.locationFolderAbsolute())
+  }
+
+  async itemTree(): Promise<PromptTreeNode[]> {
+    const itemFolderAbsolute = this.itemFolderAbsolute()
+    if (!itemFolderAbsolute) return []
+    return buildEntityTree(await this.indexItems(), itemFolderAbsolute)
   }
 }
 

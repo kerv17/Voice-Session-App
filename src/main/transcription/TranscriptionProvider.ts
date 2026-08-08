@@ -15,6 +15,10 @@ export interface TranscribeOptions {
    * correctly. Callers should supply the active campaign's configured language.
    */
   language: string
+  /** Pre-tokenized vocabulary (proper nouns etc.) to bias this transcription toward — see
+   * PromptVocabulary. Empty/omitted means transcribe with no injected context, unchanged from
+   * before this existed. */
+  promptTokenIds?: number[]
 }
 
 export interface TranscriptionProvider {

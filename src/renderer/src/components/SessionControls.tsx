@@ -24,25 +24,32 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
   const workingRoot = useSessionStore((s) => s.workingRoot)
   const storeSessionStarted = useSessionStore((s) => s.sessionStarted)
   const storeSessionStopped = useSessionStore((s) => s.sessionStopped)
+  const getHallucinationOverride = useSessionStore((s) => s.getHallucinationOverride)
 
   const handleTranscribed = useCallback(
     (segment: { text: string; detectedLanguage: string | null; durationMs: number; quality: TranscriptQuality }) => {
       // 'silence' segments never reach here at all (filtered in useAudioCapture) — only
       // 'normal' and 'hallucination' get displayed, the latter greyed out.
+      // A prior manual correction on this exact text (see App.tsx's toggleHallucination) wins
+      // over the automatic classifier — the whole point is not having to re-correct the same
+      // recurring mis-transcription every time it comes up again.
+      const override = getHallucinationOverride(segment.text)
+      const isHallucination = override ?? segment.quality === 'hallucination'
+
       onTranscriptLine({
         id: nextIdRef.current++,
         text: segment.text,
         detectedLanguage: segment.detectedLanguage,
         durationMs: segment.durationMs,
         timestamp: new Date(),
-        isHallucination: segment.quality === 'hallucination'
+        isHallucination
       })
       // A known hallucination is shown for transparency, but never fed into extraction.
-      if (segment.quality !== 'hallucination') {
+      if (!isHallucination) {
         void window.api.appendTranscript({ text: segment.text, language: segment.detectedLanguage ?? language })
       }
     },
-    [onTranscriptLine, nextIdRef, language]
+    [onTranscriptLine, nextIdRef, language, getHallucinationOverride]
   )
 
   const audio = useAudioCapture({ language, onTranscribed: handleTranscribed })

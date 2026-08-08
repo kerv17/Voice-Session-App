@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { normalizeForMatch } from '../vault/matchHeuristics'
 import type { ProposedChange } from '../vault/NoteWriter'
 import type { MatchResult } from '../vault/NoteMatcher'
@@ -10,6 +11,20 @@ export interface TrackedProposal {
    * rejected) — regenerated fresh from the on-disk baseline each cycle, so this pending
    * proposal always contains exactly one clean delineated block, never one per cycle. */
   factsSoFar: string[]
+  /** The cycle number (see SessionState.beginCycle) this proposal was last created/updated in —
+   * drives the known-context staleness tiers in knownContextEntities(). */
+  lastTouchedCycle: number
+}
+
+/** An npc/location proposal still fresh enough to hand the LLM its full accumulated facts. */
+export interface FreshContextEntity {
+  name: string
+  facts: string[]
+}
+
+/** An npc/location proposal old enough that only its name (not its facts) is worth mentioning. */
+export interface StaleContextEntity {
+  name: string
 }
 
 /**
@@ -31,6 +46,9 @@ export class SessionState {
    * silently resurface verbatim in a later cycle. */
   private readonly rejectedFactFingerprints = new Set<string>()
   private nextId = 1
+  /** Advanced once per extraction cycle (see beginCycle) — stamped onto proposals as they're
+   * touched, so knownContextEntities() can tell how many cycles ago each one was last active. */
+  private cycle = 0
 
   /** All session-journal bullets and combat events extracted so far this session (across all
    * cycles) — there's exactly one session-journal and one combat-log proposal per session, so
@@ -66,7 +84,7 @@ export class SessionState {
   }
 
   trackNew(path: string, change: ProposedChange, facts: string[]): TrackedProposal {
-    const proposal: TrackedProposal = { id: `p${this.nextId++}`, change, factsSoFar: facts }
+    const proposal: TrackedProposal = { id: `p${this.nextId++}`, change, factsSoFar: facts, lastTouchedCycle: this.cycle }
     this.pendingByPath.set(path, proposal)
     return proposal
   }
@@ -74,9 +92,38 @@ export class SessionState {
   /** Replaces a pending proposal's content/facts in place (same id) after merging in new facts. */
   updatePending(path: string, change: ProposedChange, facts: string[]): TrackedProposal {
     const existing = this.pendingByPath.get(path)
-    const proposal: TrackedProposal = { id: existing?.id ?? `p${this.nextId++}`, change, factsSoFar: facts }
+    const proposal: TrackedProposal = {
+      id: existing?.id ?? `p${this.nextId++}`,
+      change,
+      factsSoFar: facts,
+      lastTouchedCycle: this.cycle
+    }
     this.pendingByPath.set(path, proposal)
     return proposal
+  }
+
+  /** Marks the start of a new extraction cycle — call once, before building this cycle's known-
+   * context (so staleness is measured against *previous* cycles' activity, not this one's). */
+  beginCycle(): number {
+    this.cycle += 1
+    return this.cycle
+  }
+
+  /** npc/location proposals still pending, tiered by how many cycles ago they were last
+   * touched: fresh (this cycle or the last one) get their full accumulated facts, stale (up to
+   * 3 cycles ago) get just their name, anything older is dropped entirely from context — it
+   * stays in the review queue, it just stops being fed to the LLM. */
+  knownContextEntities(): { fresh: FreshContextEntity[]; stale: StaleContextEntity[] } {
+    const fresh: FreshContextEntity[] = []
+    const stale: StaleContextEntity[] = []
+    for (const [path, proposal] of this.pendingByPath) {
+      if (proposal.change.kind !== 'npc' && proposal.change.kind !== 'location') continue
+      const age = this.cycle - proposal.lastTouchedCycle
+      const name = basename(path, '.md')
+      if (age <= 1) fresh.push({ name, facts: proposal.factsSoFar })
+      else if (age <= 3) stale.push({ name })
+    }
+    return { fresh, stale }
   }
 
   resolveProposal(id: string): TrackedProposal | undefined {

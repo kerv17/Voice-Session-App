@@ -98,4 +98,67 @@ describe('SessionState', () => {
     session.currentInGameDate = '591-04-21'
     expect(session.currentInGameDate).toBe('591-04-21')
   })
+
+  describe('knownContextEntities', () => {
+    it('classifies a proposal touched last cycle as fresh, with its full facts', () => {
+      const session = new SessionState('campaign-1', 36, null)
+      session.beginCycle() // cycle 1
+      session.trackNew('/vault/NPCs/Brannoc.md', makeChange(), ['Owns the tavern'])
+      session.beginCycle() // cycle 2 — Brannoc last touched cycle 1, age 1
+      expect(session.knownContextEntities()).toEqual({
+        fresh: [{ name: 'Brannoc', facts: ['Owns the tavern'] }],
+        stale: []
+      })
+    })
+
+    it('classifies a proposal untouched for 2-3 cycles as stale, name only', () => {
+      const session = new SessionState('campaign-1', 36, null)
+      session.beginCycle() // cycle 1
+      session.trackNew('/vault/NPCs/Brannoc.md', makeChange(), ['Owns the tavern'])
+      session.beginCycle() // cycle 2
+      session.beginCycle() // cycle 3
+      session.beginCycle() // cycle 4 — age 3
+      expect(session.knownContextEntities()).toEqual({
+        fresh: [],
+        stale: [{ name: 'Brannoc' }]
+      })
+    })
+
+    it('drops a proposal untouched for more than 3 cycles entirely', () => {
+      const session = new SessionState('campaign-1', 36, null)
+      session.beginCycle() // cycle 1
+      session.trackNew('/vault/NPCs/Brannoc.md', makeChange(), ['Owns the tavern'])
+      for (let i = 0; i < 4; i++) session.beginCycle() // cycle 5 — age 4
+      expect(session.knownContextEntities()).toEqual({ fresh: [], stale: [] })
+    })
+
+    it('re-touching a stale proposal refreshes it back to fresh next cycle', () => {
+      const session = new SessionState('campaign-1', 36, null)
+      session.beginCycle() // cycle 1
+      session.trackNew('/vault/NPCs/Brannoc.md', makeChange(), ['Owns the tavern'])
+      session.beginCycle() // cycle 2
+      session.beginCycle() // cycle 3 — age 2, stale
+      session.updatePending('/vault/NPCs/Brannoc.md', makeChange({ action: 'update' }), [
+        'Owns the tavern',
+        'Has a scar'
+      ])
+      session.beginCycle() // cycle 4 — last touched cycle 3, age 1
+      expect(session.knownContextEntities()).toEqual({
+        fresh: [{ name: 'Brannoc', facts: ['Owns the tavern', 'Has a scar'] }],
+        stale: []
+      })
+    })
+
+    it('excludes non-entity proposal kinds like session journals and combat logs', () => {
+      const session = new SessionState('campaign-1', 36, null)
+      session.beginCycle()
+      session.trackNew(
+        '/vault/Session Journals/Session 36.md',
+        makeChange({ kind: 'sessionJournal', path: '/vault/Session Journals/Session 36.md' }),
+        []
+      )
+      session.beginCycle()
+      expect(session.knownContextEntities()).toEqual({ fresh: [], stale: [] })
+    })
+  })
 })

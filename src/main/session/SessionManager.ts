@@ -13,12 +13,17 @@ import { RollingTranscriptBuffer } from './RollingTranscriptBuffer'
 import { ExtractionScheduler } from './ExtractionScheduler'
 import { SessionState, type TrackedProposal } from './SessionState'
 import { prepareWorkingRoot, seedInGameDate } from './VaultWorkspace'
+import type { PromptVocabulary } from '../transcription/PromptVocabulary'
 import type {
   CampaignOption,
   ProposalView,
   SessionStartedInfo,
   ExtractionCycleEvent,
-  MechanicLinkView
+  MechanicLinkView,
+  PromptCandidates,
+  PromptSelection,
+  PromptBudget,
+  PromptEntityKind
 } from '@shared/types'
 
 const EXTRACTION_INTERVAL_MS = 100_000 // ~100s, within the plan's 90-120s target cadence
@@ -51,7 +56,8 @@ export class SessionManager extends EventEmitter {
 
   constructor(
     private readonly appConfig: AppConfig,
-    private readonly llm: LLMProvider
+    private readonly llm: LLMProvider,
+    private readonly promptVocabulary: PromptVocabulary
   ) {
     super()
     this.cli = new CliReferenceIndex(appConfig.cliRootPath)
@@ -105,6 +111,8 @@ export class SessionManager extends EventEmitter {
       language: profile.language,
       extracting: false
     }
+    // A previous campaign's names aren't meaningful vocabulary for this one.
+    this.promptVocabulary.reset()
     scheduler.start()
 
     return { campaignId, sessionNumber, isDryRun, workingRoot }
@@ -114,6 +122,39 @@ export class SessionManager extends EventEmitter {
     if (!this.active) return
     this.active.scheduler.stop()
     this.active = null
+  }
+
+  /** Full candidate pool for the active campaign's Whisper prompt picker — every known NPC/
+   * Location/Item, not just the ones currently selected. */
+  async listPromptCandidates(): Promise<PromptCandidates> {
+    if (!this.active) return { npcs: [], locations: [], items: [] }
+    const { reader } = this.active.ctx
+    const [npcs, locations, items] = await Promise.all([reader.npcTree(), reader.locationTree(), reader.itemTree()])
+    return { npcs, locations, items }
+  }
+
+  getPromptSelection(): PromptSelection {
+    return this.promptVocabulary.getSelection()
+  }
+
+  async getPromptBudget(): Promise<PromptBudget> {
+    return this.promptVocabulary.getBudget()
+  }
+
+  async togglePromptEntity(kind: PromptEntityKind, name: string, selected: boolean): Promise<PromptBudget> {
+    this.promptVocabulary.toggle(kind, name, selected)
+    return this.promptVocabulary.getBudget()
+  }
+
+  /** "Select all"/"select none" for one category at once. */
+  async setPromptCategorySelection(kind: PromptEntityKind, names: string[]): Promise<PromptBudget> {
+    this.promptVocabulary.setCategorySelection(kind, names)
+    return this.promptVocabulary.getBudget()
+  }
+
+  async setMaxPromptTokens(maxTokens: number): Promise<PromptBudget> {
+    this.promptVocabulary.setMaxPromptTokens(maxTokens)
+    return this.promptVocabulary.getBudget()
   }
 
   appendTranscript(text: string, language: string): void {
@@ -206,7 +247,8 @@ export class SessionManager extends EventEmitter {
       action: p.change.action,
       displayPath: workingRoot ? displayPath : p.change.path,
       summary: p.change.summary,
-      content: p.change.content
+      content: p.change.content,
+      previousContent: p.change.previousContent
     }
   }
 }

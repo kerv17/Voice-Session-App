@@ -6,6 +6,9 @@ export interface ExtractionContext {
   transcriptSlice: string
   /** Language hint from the STT step (e.g. "french", "english"), for prompt framing. */
   language: string
+  /** Formatted KNOWN CONTEXT block (see extraction.prompt.ts's buildKnownContextBlock), or
+   * null/absent when there's nothing recently active to include yet. */
+  knownContext?: string | null
 }
 
 export interface DisambiguationContext {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { blobToMono16k } from '../audio'
+import { suppressNoise } from '../noiseSuppression'
 import type { TranscriptQuality } from '@shared/types'
 
 // Segments end on a detected pause rather than a blind timer, so cuts land between sentences
@@ -13,6 +14,34 @@ export const DEFAULT_SILENCE_LEVEL_THRESHOLD = 0.02
 // capping the displayed range here (rather than the full 0-1) keeps typical noise-floor and
 // speech-peak values visually spread out enough to actually compare against each other.
 export const METER_VISUAL_MAX = 0.3
+
+// TEMPORARY debug aid — not a real feature, just a quick way to listen to exactly what's being
+// recorded (post-RNNoise) and sent to Whisper, while investigating suppression quality. Toggle
+// from DevTools console: localStorage.setItem('debugSaveSegments', '1') — no rebuild needed.
+// Saved .webm files land in the default Downloads folder. Safe to delete this whole block once
+// the investigation is done; it does nothing unless the flag is set.
+async function debugSaveSegmentIfEnabled(blob: Blob): Promise<void> {
+  if (localStorage.getItem('debugSaveSegments') !== '1') return
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `whisper-segment-${Date.now()}.webm`
+  a.click()
+  URL.revokeObjectURL(url)
+
+  // Instant loudness readout in the console — no need to open the saved file just to tell "is
+  // there anything here at all" while iterating on suppression behavior.
+  const samples = await blobToMono16k(blob)
+  let peak = 0
+  let sumSquares = 0
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i])
+    if (abs > peak) peak = abs
+    sumSquares += samples[i] * samples[i]
+  }
+  const rms = Math.sqrt(sumSquares / samples.length)
+  console.log(`[debugSaveSegments] peak=${peak.toFixed(4)} rms=${rms.toFixed(4)}`)
+}
 
 export interface TranscribedSegment {
   text: string
@@ -69,6 +98,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   const micStreamRef = useRef<MediaStream | null>(null)
   const systemStreamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const noiseSuppressorRef = useRef<{ stream: MediaStream; destroy: () => void } | null>(null)
   // Only intervalId is ever read back — analyser/data live in the interval's own closure.
   const levelMeterRef = useRef<{ intervalId: number } | null>(null)
   const stopRequestedRef = useRef(false)
@@ -91,7 +121,11 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   }, [refreshMicList])
 
   const recordSegment = useCallback(
-    (stream: MediaStream, getLevel: () => number, getThreshold: () => number): Promise<Blob> => {
+    (
+      stream: MediaStream,
+      getLevel: () => number,
+      getThreshold: () => number
+    ): Promise<{ blob: Blob; hadSpeech: boolean }> => {
       return new Promise((resolve) => {
         const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 128000 })
         const chunks: Blob[] = []
@@ -100,17 +134,21 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
         }
         recorder.onstop = () => {
           window.clearInterval(checkIntervalId)
-          resolve(new Blob(chunks, { type: recorder.mimeType }))
+          resolve({ blob: new Blob(chunks, { type: recorder.mimeType }), hadSpeech })
         }
         recorder.start()
 
         const segmentStart = performance.now()
         let lastLoudTime = segmentStart
+        let hadSpeech = false
 
         const checkIntervalId = window.setInterval(() => {
           if (recorder.state !== 'recording') return
           const now = performance.now()
-          if (getLevel() > getThreshold()) lastLoudTime = now
+          if (getLevel() > getThreshold()) {
+            lastLoudTime = now
+            hadSpeech = true
+          }
 
           const elapsed = now - segmentStart
           const silenceDuration = now - lastLoudTime
@@ -127,14 +165,17 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   )
 
   const runLoop = useCallback(
-    async (stream: MediaStream) => {
-      // A dedicated analyser on the exact stream being recorded (mic, or mic+system mixed)
-      // drives silence detection — separate from the system-audio-only level meter above,
-      // which only reflects one of the two possible inputs being recorded.
+    async (recordingStream: MediaStream, monitorStream: MediaStream) => {
+      // Silence/boundary detection watches monitorStream — the pre-RNNoise signal — rather than
+      // recordingStream (what actually gets recorded/sent to Whisper). RNNoise is a suppression
+      // filter, not just a gate: it legitimately scales down real speech's peak amplitude too, so
+      // measuring levels on its output would (and did) read genuine speech as silence. What
+      // should gate "is anyone talking" is the raw mic signal; what should get transcribed is
+      // still the cleaned-up one.
       const silenceCtx = new AudioContext()
       const silenceAnalyser = silenceCtx.createAnalyser()
       silenceAnalyser.fftSize = 512
-      silenceCtx.createMediaStreamSource(stream).connect(silenceAnalyser)
+      silenceCtx.createMediaStreamSource(monitorStream).connect(silenceAnalyser)
       const silenceData = new Uint8Array(silenceAnalyser.frequencyBinCount)
       const getLevel = (): number => {
         silenceAnalyser.getByteTimeDomainData(silenceData)
@@ -149,17 +190,17 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       // recordSegment, which only cares about the boundary decision, not display.
       const uiLevelIntervalId = window.setInterval(() => setLiveLevel(getLevel()), 100)
 
-      const queue: Blob[] = []
+      const queue: { blob: Blob; hadSpeech: boolean }[] = []
       let capturing = true
 
       // Records back-to-back segments without ever waiting on transcription — audio must
       // never stop being captured just because a previous chunk is still being processed.
-      // Finished blobs go on a queue instead of being awaited inline here.
+      // Finished segments go on a queue instead of being awaited inline here.
       const captureLoop = (async () => {
         while (!stopRequestedRef.current) {
-          const blob = await recordSegment(stream, getLevel, getThreshold)
+          const segment = await recordSegment(recordingStream, getLevel, getThreshold)
           if (stopRequestedRef.current) break
-          queue.push(blob)
+          queue.push(segment)
           setQueueDepth(queue.length)
         }
         capturing = false
@@ -176,8 +217,21 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
             await new Promise((r) => setTimeout(r, 100))
             continue
           }
-          const blob = queue.shift()!
+          const { blob, hadSpeech } = queue.shift()!
           setQueueDepth(queue.length)
+
+          // recordSegment enforces MIN_SEGMENT_MS even when nothing was ever said, so a quiet
+          // room still produces a several-second silent blob every cycle. Whisper hallucinates
+          // on segments with no real speech (see whisperWorker.ts) rather than returning empty,
+          // so catching this here — before paying for an inference — beats relying solely on the
+          // post-hoc quality classification below. hadSpeech was measured on the pre-suppression
+          // signal (see runLoop) so RNNoise quieting real speech doesn't get misread as silence.
+          if (!hadSpeech) {
+            setStatus('Listening…')
+            continue
+          }
+
+          void debugSaveSegmentIfEnabled(blob).catch((err) => console.warn('[debugSaveSegments] failed', err))
 
           try {
             setStatus(queue.length > 0 ? `Transcribing… (${queue.length} queued)` : 'Transcribing…')
@@ -221,9 +275,11 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     micStreamRef.current?.getTracks().forEach((t) => t.stop())
     systemStreamRef.current?.getTracks().forEach((t) => t.stop())
     if (levelMeterRef.current) window.clearInterval(levelMeterRef.current.intervalId)
+    noiseSuppressorRef.current?.destroy()
     void audioCtxRef.current?.close()
     micStreamRef.current = null
     systemStreamRef.current = null
+    noiseSuppressorRef.current = null
     audioCtxRef.current = null
     levelMeterRef.current = null
     setSystemAudioLevel(0)
@@ -247,7 +303,16 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     micStreamRef.current = micStream
     void refreshMicList() // labels are only populated once permission has been granted
 
-    let recordingStream: MediaStream = micStream
+    // Shared by both the optional mic+system-audio mix below and the RNNoise suppression stage
+    // after it — created once, up front, rather than only when system audio is in play. Forced
+    // to 48000Hz because RnnoiseWorkletNode assumes that rate (see noiseSuppression.ts); any
+    // MediaStreamSource connected into this context gets resampled to match automatically,
+    // regardless of the mic/display device's native rate.
+    const audioCtx = new AudioContext({ sampleRate: 48000 })
+    audioCtxRef.current = audioCtx
+    await audioCtx.resume() // AudioContext can start suspended; silently drops all audio until resumed
+
+    let preSuppressionStream: MediaStream = micStream
     setSystemAudioStatus(null)
     setSystemAudioLevel(0)
 
@@ -262,10 +327,13 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
 
         if (systemAudioTracks.length > 0) {
           systemStreamRef.current = displayStream
-          const audioCtx = new AudioContext()
-          audioCtxRef.current = audioCtx
-          await audioCtx.resume() // AudioContext can start suspended; silently drops all audio until resumed
           const dest = audioCtx.createMediaStreamDestination()
+          // MediaStreamAudioDestinationNode defaults to 2 (stereo) channels — pin to mono so the
+          // mixed mic+system stream feeding into RNNoise (see noiseSuppression.ts, which also
+          // pins every node it touches) never ends up with an unwritten, silent second channel.
+          dest.channelCount = 1
+          dest.channelCountMode = 'explicit'
+          dest.channelInterpretation = 'discrete'
           audioCtx.createMediaStreamSource(micStream).connect(dest)
           const systemSource = audioCtx.createMediaStreamSource(new MediaStream(systemAudioTracks))
           systemSource.connect(dest)
@@ -286,7 +354,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
           }, 200)
           levelMeterRef.current = { intervalId }
 
-          recordingStream = dest.stream
+          preSuppressionStream = dest.stream
           setSystemAudioStatus(
             `captured (${systemAudioTracks.length} track${systemAudioTracks.length > 1 ? 's' : ''}) — watch the level meter to confirm it's not silent`
           )
@@ -308,10 +376,27 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       return
     }
 
+    let recordingStream = preSuppressionStream
+    setStatus('Loading noise suppression…')
+    try {
+      const suppressor = await suppressNoise(audioCtx, preSuppressionStream)
+      noiseSuppressorRef.current = suppressor
+      recordingStream = suppressor.stream
+    } catch (err) {
+      // RNNoise is a quality improvement, not a requirement — recording unprocessed audio beats
+      // failing the whole session over it (e.g. a browser without AudioWorklet support).
+      console.warn('Noise suppression unavailable, recording unprocessed audio.', err)
+    }
+
+    if (stopRequestedRef.current) {
+      cleanupStreams()
+      return
+    }
+
     setRecording(true)
     setStatus('Listening…')
     setQueueDepth(0)
-    void runLoop(recordingStream)
+    void runLoop(recordingStream, preSuppressionStream)
   }, [runLoop, refreshMicList, selectedMicId, includeSystemAudio, cleanupStreams])
 
   const stop = useCallback(() => {
