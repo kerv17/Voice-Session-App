@@ -1,6 +1,7 @@
 ﻿import { existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { CampaignProfileOverride } from '@shared/types'
 import {
   DEFAULT_LANGUAGE,
   ITEM_FOLDER_CANDIDATES,
@@ -45,10 +46,17 @@ function toId(folderName: string): string {
  * matches a known shape (NPC + Location folders present, per campaignProfiles.default.ts).
  * A subfolder that doesn't match anything recognized is still reported — as `recognized: false`
  * — so the caller can offer a one-time manual setup step rather than silently ignoring it.
+ *
+ * `overrides` (keyed by folder name) comes from the Settings campaign editor for folders whose
+ * shape genuinely doesn't match any known candidate list — a folder with a saved override is
+ * promoted to `recognized: true` using the override's paths verbatim, but only once those paths
+ * are verified to actually exist (a stale override pointing at a since-renamed/deleted folder
+ * should fall back to unrecognized, not silently produce a broken profile).
  */
 export async function discoverCampaigns(
   vaultRootPath: string,
-  language: string = DEFAULT_LANGUAGE
+  language: string = DEFAULT_LANGUAGE,
+  overrides: Record<string, CampaignProfileOverride> = {}
 ): Promise<DiscoveredCampaign[]> {
   const campaignsRoot = join(vaultRootPath, 'Campaigns')
   let entries
@@ -69,6 +77,33 @@ export async function discoverCampaigns(
     const locationFolder = findFirstExisting(absoluteRoot, LOCATION_FOLDER_CANDIDATES)
 
     if (!npcFolder || !locationFolder) {
+      const override = overrides[folderName]
+      const overrideValid =
+        override &&
+        existsSync(join(absoluteRoot, override.npcFolder)) &&
+        existsSync(join(absoluteRoot, override.locationFolder))
+      if (override && overrideValid) {
+        results.push({
+          recognized: true,
+          profile: {
+            id: toId(folderName),
+            displayName: folderName,
+            rootFolder,
+            npcFolder: override.npcFolder,
+            locationFolder: override.locationFolder,
+            itemFolder:
+              override.itemFolder && existsSync(join(absoluteRoot, override.itemFolder))
+                ? override.itemFolder
+                : null,
+            partyFolder: override.partyFolder,
+            sessionJournalFolder: override.sessionJournalFolder,
+            combatLogSubfolder: override.combatLogSubfolder,
+            interactionSubfolder: override.interactionSubfolder,
+            language: override.language
+          }
+        })
+        continue
+      }
       results.push({ recognized: false, folderName, rootFolder })
       continue
     }
@@ -100,5 +135,33 @@ export async function discoverCampaigns(
       }
     })
   }
+  return results
+}
+
+/**
+ * Recursively lists real subfolders under `absoluteRoot` (relative paths, forward-slash
+ * separated) up to `maxDepth` levels — used to populate the Settings campaign editor's dropdowns
+ * with paths that actually exist on disk, rather than relying on free-text entry.
+ */
+export async function listVaultSubfolders(absoluteRoot: string, maxDepth = 3): Promise<string[]> {
+  const results: string[] = []
+
+  async function walk(dir: string, relative: string, depth: number): Promise<void> {
+    if (depth > maxDepth) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const rel = relative ? `${relative}/${entry.name}` : entry.name
+      results.push(rel)
+      await walk(join(dir, entry.name), rel, depth + 1)
+    }
+  }
+
+  await walk(absoluteRoot, '', 1)
   return results
 }

@@ -47,7 +47,17 @@ export class PromptVocabulary {
   // across campaigns/sessions the same way the silence-threshold slider does.
   private maxPromptTokens = DEFAULT_MAX_PROMPT_TOKENS
 
-  constructor(private readonly modelId: string) {}
+  constructor(private modelId: string) {}
+
+  /** Switches to a different Whisper model's tokenizer — dropping the cached tokenizer so the
+   * next call reloads it. Necessary whenever the Whisper model changes: token ids from a
+   * mismatched tokenizer would be meaningless (or wrong) to inject, per LocalWhisperProvider's
+   * DEFAULT_MODEL comment. */
+  setModel(modelId: string): void {
+    if (modelId === this.modelId) return
+    this.modelId = modelId
+    this.tokenizerPromise = null
+  }
 
   private async getTokenizer(): Promise<{
     encode: (text: string, options?: { add_special_tokens?: boolean }) => number[]

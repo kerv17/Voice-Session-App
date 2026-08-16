@@ -6,7 +6,8 @@
       "Bash(npm run *)",
       "Bash(curl -sI https://huggingface.co)",
       "Bash(curl -s \"https://huggingface.co/api/models/onnx-community/whisper-small\")",
-      "Bash(curl -s \"https://huggingface.co/api/models/onnx-community/whisper-small.en\" -o /dev/null -w \"%{http_code}\\\\n\")"
+      "Bash(curl -s \"https://huggingface.co/api/models/onnx-community/whisper-small.en\" -o /dev/null -w \"%{http_code}\\\\n\")",
+      "Bash(npm install *)"
     ]
   }
 }

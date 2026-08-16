@@ -38,9 +38,17 @@ export class LocalWhisperProvider implements TranscriptionProvider {
   private readonly pending = new Map<number, PendingRequest>()
 
   constructor(
-    private readonly modelId: string = DEFAULT_MODEL,
-    private readonly device: WhisperDevice = 'auto'
+    private modelId: string = DEFAULT_MODEL,
+    private device: WhisperDevice = 'auto'
   ) {}
+
+  /** Changes which model/device future transcribe() calls use — no worker restart needed, since
+   * modelId/device are already sent per-message and whisperWorker.ts caches pipelines keyed by
+   * `${modelId}::${device}`, loading a new one on demand. */
+  setModel(modelId: string, device: WhisperDevice): void {
+    this.modelId = modelId
+    this.device = device
+  }
 
   private getWorker(): Worker {
     if (this.worker) return this.worker

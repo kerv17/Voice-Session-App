@@ -3,10 +3,12 @@ import SessionControls from './components/SessionControls'
 import LiveTranscriptView, { type TranscriptLine } from './components/LiveTranscriptView'
 import ReviewQueue from './components/ReviewQueue'
 import PromptContextPanel from './components/PromptContextPanel'
+import Settings from './components/Settings'
 import { useSessionStore } from './state/sessionStore'
 
 export default function App(): React.JSX.Element {
   const [lines, setLines] = useState<TranscriptLine[]>([])
+  const [showSettings, setShowSettings] = useState(false)
   const upsertProposals = useSessionStore((s) => s.upsertProposals)
   const removeProposal = useSessionStore((s) => s.removeProposal)
   const setMechanicLinks = useSessionStore((s) => s.setMechanicLinks)
@@ -61,7 +63,14 @@ export default function App(): React.JSX.Element {
 
   return (
     <div style={{ fontFamily: 'sans-serif', padding: 16, color: '#eee', background: '#1e1e1e', minHeight: '100vh' }}>
-      <h2>Voice Session App</h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>Voice Session App</h2>
+        <button onClick={() => setShowSettings(true)} title="Settings" style={{ fontSize: 16 }}>
+          ⚙
+        </button>
+      </div>
+
+      {showSettings && <Settings onClose={() => setShowSettings(false)} />}
 
       <SessionControls onTranscriptLine={(line) => setLines((prev) => [...prev, line])} />
 

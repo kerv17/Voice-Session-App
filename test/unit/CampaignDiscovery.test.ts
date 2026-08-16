@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { discoverCampaigns } from '../../src/main/vault/CampaignDiscovery'
+import { discoverCampaigns, listVaultSubfolders } from '../../src/main/vault/CampaignDiscovery'
+import type { CampaignProfileOverride } from '../../src/shared/types'
 
 const SCRATCH_VAULT = join(__dirname, '../fixtures/vault-scratch')
 
@@ -46,6 +47,56 @@ describe('discoverCampaigns', () => {
 
   it('returns an empty list for a vault with no Campaigns folder', async () => {
     const results = await discoverCampaigns(join(__dirname, '../fixtures/transcripts'))
+    expect(results).toEqual([])
+  })
+
+  it('promotes an unrecognized folder to recognized when a valid Settings override exists', async () => {
+    // The fixture's only subfolder is "Notes" — doesn't matter semantically for this test, only
+    // that the override's paths actually exist on disk, which is what promotion checks for.
+    const override: CampaignProfileOverride = {
+      npcFolder: 'Notes',
+      locationFolder: 'Notes',
+      itemFolder: null,
+      partyFolder: 'Notes',
+      sessionJournalFolder: 'Notes',
+      combatLogSubfolder: 'Combat Logs',
+      interactionSubfolder: 'Interactions',
+      language: 'english'
+    }
+    const results = await discoverCampaigns(SCRATCH_VAULT, undefined, { 'Novel Shape Campaign': override })
+    const novel = results.find((r) => r.recognized && r.profile.displayName === 'Novel Shape Campaign')
+    expect(novel?.recognized).toBe(true)
+    if (novel?.recognized) {
+      expect(novel.profile.npcFolder).toBe('Notes')
+      expect(novel.profile.language).toBe('english')
+    }
+  })
+
+  it('leaves a folder unrecognized when its override points at paths that do not exist', async () => {
+    const override: CampaignProfileOverride = {
+      npcFolder: 'Does Not Exist',
+      locationFolder: 'Notes',
+      itemFolder: null,
+      partyFolder: 'Notes',
+      sessionJournalFolder: 'Notes',
+      combatLogSubfolder: 'Combat Logs',
+      interactionSubfolder: 'Interactions',
+      language: 'english'
+    }
+    const results = await discoverCampaigns(SCRATCH_VAULT, undefined, { 'Novel Shape Campaign': override })
+    const novel = results.find((r) => r.folderName === 'Novel Shape Campaign' || (r.recognized && r.profile.displayName === 'Novel Shape Campaign'))
+    expect(novel?.recognized).toBe(false)
+  })
+})
+
+describe('listVaultSubfolders', () => {
+  it('lists real subfolders under a campaign root', async () => {
+    const results = await listVaultSubfolders(join(SCRATCH_VAULT, 'Campaigns', 'Novel Shape Campaign'))
+    expect(results).toContain('Notes')
+  })
+
+  it('returns an empty list for a path that does not exist', async () => {
+    const results = await listVaultSubfolders(join(SCRATCH_VAULT, 'Campaigns', 'Nonexistent'))
     expect(results).toEqual([])
   })
 })

@@ -15,7 +15,11 @@ import {
   type PromptBudget,
   type TogglePromptEntityRequest,
   type SetPromptCategoryRequest,
-  type SetMaxPromptTokensRequest
+  type SetMaxPromptTokensRequest,
+  type SettingsView,
+  type UpdateSettingsRequest,
+  type CampaignFolderView,
+  type SetCampaignOverrideRequest
 } from '@shared/types'
 
 const api = {
@@ -43,6 +47,16 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.SET_PROMPT_CATEGORY, request),
   setMaxPromptTokens: (request: SetMaxPromptTokensRequest): Promise<PromptBudget> =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_MAX_PROMPT_TOKENS, request),
+
+  getSettings: (): Promise<SettingsView> => ipcRenderer.invoke(IPC_CHANNELS.GET_SETTINGS),
+  updateSettings: (request: UpdateSettingsRequest): Promise<SettingsView> =>
+    ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SETTINGS, request),
+  listCampaignFolders: (): Promise<CampaignFolderView[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIST_CAMPAIGN_FOLDERS),
+  setCampaignOverride: (request: SetCampaignOverrideRequest): Promise<CampaignFolderView[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_CAMPAIGN_OVERRIDE, request),
+  deleteCampaignOverride: (folderName: string): Promise<CampaignFolderView[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.DELETE_CAMPAIGN_OVERRIDE, folderName),
 
   onExtractionCycle: (cb: (event: ExtractionCycleEvent) => void): (() => void) => {
     const listener = (_: unknown, payload: ExtractionCycleEvent): void => cb(payload)

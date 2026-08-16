@@ -13,7 +13,11 @@ import type {
   PromptBudget,
   TogglePromptEntityRequest,
   SetPromptCategoryRequest,
-  SetMaxPromptTokensRequest
+  SetMaxPromptTokensRequest,
+  SettingsView,
+  UpdateSettingsRequest,
+  CampaignFolderView,
+  SetCampaignOverrideRequest
 } from '@shared/types'
 
 declare global {
@@ -34,6 +38,11 @@ declare global {
       togglePromptEntity: (request: TogglePromptEntityRequest) => Promise<PromptBudget>
       setPromptCategory: (request: SetPromptCategoryRequest) => Promise<PromptBudget>
       setMaxPromptTokens: (request: SetMaxPromptTokensRequest) => Promise<PromptBudget>
+      getSettings: () => Promise<SettingsView>
+      updateSettings: (request: UpdateSettingsRequest) => Promise<SettingsView>
+      listCampaignFolders: () => Promise<CampaignFolderView[]>
+      setCampaignOverride: (request: SetCampaignOverrideRequest) => Promise<CampaignFolderView[]>
+      deleteCampaignOverride: (folderName: string) => Promise<CampaignFolderView[]>
       onExtractionCycle: (cb: (event: ExtractionCycleEvent) => void) => () => void
       onProposalApplied: (cb: (id: string) => void) => () => void
       onProposalRejected: (cb: (id: string) => void) => () => void

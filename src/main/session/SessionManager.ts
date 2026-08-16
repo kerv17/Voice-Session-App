@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { basename, join } from 'node:path'
 import type { AppConfig } from '../config/AppConfig'
 import type { LLMProvider } from '../llm/LLMProvider'
-import { discoverCampaigns, type DiscoveredCampaign } from '../vault/CampaignDiscovery'
+import { discoverCampaigns, listVaultSubfolders, type DiscoveredCampaign } from '../vault/CampaignDiscovery'
 import type { CampaignProfile } from '../vault/campaignProfiles.default'
 import { VaultReader } from '../vault/VaultReader'
 import { NoteMatcher } from '../vault/NoteMatcher'
@@ -23,7 +23,9 @@ import type {
   PromptCandidates,
   PromptSelection,
   PromptBudget,
-  PromptEntityKind
+  PromptEntityKind,
+  CampaignFolderView,
+  CampaignProfileOverride
 } from '@shared/types'
 
 const EXTRACTION_INTERVAL_MS = 100_000 // ~100s, within the plan's 90-120s target cadence
@@ -52,20 +54,77 @@ interface ActiveSession {
  */
 export class SessionManager extends EventEmitter {
   private active: ActiveSession | null = null
-  private readonly cli: CliReferenceIndex
+  private cli: CliReferenceIndex
+  private campaignOverrides: Record<string, CampaignProfileOverride> = {}
 
   constructor(
-    private readonly appConfig: AppConfig,
-    private readonly llm: LLMProvider,
+    private appConfig: AppConfig,
+    private llm: LLMProvider,
     private readonly promptVocabulary: PromptVocabulary
   ) {
     super()
     this.cli = new CliReferenceIndex(appConfig.cliRootPath)
   }
 
+  /** Swaps the LLM provider in place (e.g. after an API key/model change in Settings) — no
+   * restart needed, the next extraction/disambiguation call just uses the new instance. */
+  setLLMProvider(llm: LLMProvider): void {
+    this.llm = llm
+  }
+
+  /** Applies a vault root/write-mode/CLI-path change in place. Campaign discovery and write mode
+   * are read fresh off `this.appConfig` on every call, so this takes effect immediately for the
+   * next listCampaigns()/start() — an already-active session is unaffected, since it captured its
+   * own workingRoot/profile at start() time. Rebuilds the CLI reference index only when
+   * cliRootPath actually changed, since that one IS cached (mechanic-term lookups need a stable
+   * in-memory index, not a fresh read per lookup). */
+  updateVaultConfig(config: AppConfig): void {
+    const cliRootChanged = config.cliRootPath !== this.appConfig.cliRootPath
+    this.appConfig = config
+    if (cliRootChanged) this.cli = new CliReferenceIndex(config.cliRootPath)
+  }
+
+  /** Replaces the full set of campaign-folder overrides from Settings — consulted fresh by
+   * listCampaigns()/start() via discoverCampaigns(), so a saved override is visible immediately. */
+  setCampaignOverrides(overrides: Record<string, CampaignProfileOverride>): void {
+    this.campaignOverrides = overrides
+  }
+
   async listCampaigns(): Promise<CampaignOption[]> {
-    const discovered = await discoverCampaigns(this.appConfig.vaultRootPath)
+    const discovered = await discoverCampaigns(this.appConfig.vaultRootPath, undefined, this.campaignOverrides)
     return discovered.map((c) => toCampaignOption(c))
+  }
+
+  /** Every campaign folder under the vault root, with its current effective mapping (if any) and
+   * the real subfolders on disk — feeds the Settings campaign-profile editor. */
+  async listCampaignFolders(): Promise<CampaignFolderView[]> {
+    const discovered = await discoverCampaigns(this.appConfig.vaultRootPath, undefined, this.campaignOverrides)
+    return Promise.all(
+      discovered.map(async (c) => {
+        const rootFolder = c.recognized ? c.profile.rootFolder : c.rootFolder
+        const folderName = c.recognized ? c.profile.displayName : c.folderName
+        const availableSubfolders = await listVaultSubfolders(join(this.appConfig.vaultRootPath, rootFolder))
+        return {
+          folderName,
+          rootFolder,
+          recognized: c.recognized,
+          autoDetected: c.recognized && !(folderName in this.campaignOverrides),
+          profile: c.recognized
+            ? {
+                npcFolder: c.profile.npcFolder,
+                locationFolder: c.profile.locationFolder,
+                itemFolder: c.profile.itemFolder,
+                partyFolder: c.profile.partyFolder,
+                sessionJournalFolder: c.profile.sessionJournalFolder,
+                combatLogSubfolder: c.profile.combatLogSubfolder,
+                interactionSubfolder: c.profile.interactionSubfolder,
+                language: c.profile.language
+              }
+            : null,
+          availableSubfolders
+        }
+      })
+    )
   }
 
   isSessionActive(): boolean {
@@ -75,7 +134,7 @@ export class SessionManager extends EventEmitter {
   async start(campaignId: string, sessionNumber: number): Promise<SessionStartedInfo> {
     if (this.active) throw new Error('A session is already active — stop it before starting a new one')
 
-    const discovered = await discoverCampaigns(this.appConfig.vaultRootPath)
+    const discovered = await discoverCampaigns(this.appConfig.vaultRootPath, undefined, this.campaignOverrides)
     const found = discovered.find((c) => c.recognized && c.profile.id === campaignId)
     if (!found || !found.recognized) {
       throw new Error(`Campaign "${campaignId}" is not recognized — set it up in Settings first`)

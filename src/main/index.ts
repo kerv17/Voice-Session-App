@@ -3,13 +3,13 @@ import { app, shell, BrowserWindow, session, desktopCapturer } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerIpcHandlers } from './ipc/handlers'
-import { LocalWhisperProvider, DEFAULT_MODEL } from './transcription/LocalWhisperProvider'
+import { LocalWhisperProvider } from './transcription/LocalWhisperProvider'
 import { PromptVocabulary } from './transcription/PromptVocabulary'
 import { SessionManager } from './session/SessionManager'
 import { GeminiProvider } from './llm/GeminiProvider'
 import { UnconfiguredLLMProvider } from './llm/UnconfiguredLLMProvider'
 import type { LLMProvider } from './llm/LLMProvider'
-import { loadAppConfig } from './config/AppConfig'
+import { SettingsStore } from './config/SettingsStore'
 
 function createWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
@@ -65,18 +65,25 @@ app.whenReady().then(() => {
 
   const mainWindow = createWindow()
 
+  const settingsStore = new SettingsStore()
+
+  const { apiKey, modelId: llmModelId } = settingsStore.getLLMConfig()
   let llm: LLMProvider
   try {
-    llm = new GeminiProvider()
+    llm = new GeminiProvider(apiKey, llmModelId)
   } catch (err) {
     // Mic capture + transcription (M1) has no dependency on the LLM — a missing API key
-    // shouldn't crash the whole app, just disable session/extraction until it's configured.
+    // shouldn't crash the whole app, just disable session/extraction until it's configured
+    // (via Settings, without a restart).
     console.warn((err as Error).message)
     llm = new UnconfiguredLLMProvider((err as Error).message)
   }
-  const promptVocabulary = new PromptVocabulary(DEFAULT_MODEL)
-  const sessionManager = new SessionManager(loadAppConfig(), llm, promptVocabulary)
-  registerIpcHandlers(new LocalWhisperProvider(), sessionManager, promptVocabulary, mainWindow.webContents)
+  const { modelId: whisperModelId, device: whisperDevice } = settingsStore.getWhisperConfig()
+  const promptVocabulary = new PromptVocabulary(whisperModelId)
+  const sessionManager = new SessionManager(settingsStore.getVaultConfig(), llm, promptVocabulary)
+  sessionManager.setCampaignOverrides(settingsStore.getCampaignOverrides())
+  const transcriptionProvider = new LocalWhisperProvider(whisperModelId, whisperDevice)
+  registerIpcHandlers(transcriptionProvider, sessionManager, promptVocabulary, mainWindow.webContents, settingsStore)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

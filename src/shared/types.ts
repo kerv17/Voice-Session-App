@@ -14,6 +14,11 @@ export const IPC_CHANNELS = {
   TOGGLE_PROMPT_ENTITY: 'session:togglePromptEntity',
   SET_PROMPT_CATEGORY: 'session:setPromptCategory',
   SET_MAX_PROMPT_TOKENS: 'session:setMaxPromptTokens',
+  GET_SETTINGS: 'settings:get',
+  UPDATE_SETTINGS: 'settings:update',
+  LIST_CAMPAIGN_FOLDERS: 'settings:listCampaignFolders',
+  SET_CAMPAIGN_OVERRIDE: 'settings:setCampaignOverride',
+  DELETE_CAMPAIGN_OVERRIDE: 'settings:deleteCampaignOverride',
   // main -> renderer push events
   EVENT_EXTRACTION_CYCLE: 'session:event:extractionCycle',
   EVENT_PROPOSAL_APPLIED: 'session:event:proposalApplied',
@@ -177,4 +182,59 @@ export interface PromptBudget {
    * usedTokens below that point, so this no longer fires just for sitting above the slider's
    * preferred value. */
   overBudget: boolean
+}
+
+export type WhisperDeviceOption = 'auto' | 'cpu' | 'dml' | 'cuda'
+
+export interface SettingsView {
+  llmApiKey: string
+  llmModelId: string
+  whisperModelId: string
+  whisperDevice: WhisperDeviceOption
+  vaultRootPath: string
+  vaultWriteMode: 'dryrun' | 'live'
+  vaultCliRootPath: string
+}
+
+export interface UpdateSettingsRequest {
+  llmApiKey?: string
+  llmModelId?: string
+  whisperModelId?: string
+  whisperDevice?: WhisperDeviceOption
+  vaultRootPath?: string
+  vaultWriteMode?: 'dryrun' | 'live'
+  vaultCliRootPath?: string
+}
+
+/** A manually-completed mapping for a campaign folder whose shape CampaignDiscovery couldn't
+ * auto-recognize (the "novel shape" fallback) — same fields as CampaignProfile minus the ones
+ * derived from the folder itself (id/displayName/rootFolder). */
+export interface CampaignProfileOverride {
+  npcFolder: string
+  locationFolder: string
+  itemFolder: string | null
+  partyFolder: string
+  sessionJournalFolder: string
+  combatLogSubfolder: string
+  interactionSubfolder: string
+  language: string
+}
+
+export interface CampaignFolderView {
+  folderName: string
+  rootFolder: string
+  recognized: boolean
+  /** Recognized without needing an override — false both for still-unrecognized folders and for
+   * ones only recognized because of a saved override. */
+  autoDetected: boolean
+  /** The current effective mapping, if recognized (either auto-detected or via override). */
+  profile: CampaignProfileOverride | null
+  /** Real subfolders on disk under this campaign's root (depth 3), to populate the editor's
+   * dropdowns instead of relying on free-text paths. */
+  availableSubfolders: string[]
+}
+
+export interface SetCampaignOverrideRequest {
+  folderName: string
+  override: CampaignProfileOverride
 }

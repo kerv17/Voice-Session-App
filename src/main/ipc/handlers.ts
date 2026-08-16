@@ -15,17 +15,25 @@ import {
   type PromptBudget,
   type TogglePromptEntityRequest,
   type SetPromptCategoryRequest,
-  type SetMaxPromptTokensRequest
+  type SetMaxPromptTokensRequest,
+  type SettingsView,
+  type UpdateSettingsRequest,
+  type CampaignFolderView,
+  type SetCampaignOverrideRequest
 } from '@shared/types'
-import type { TranscriptionProvider } from '../transcription/TranscriptionProvider'
+import type { LocalWhisperProvider } from '../transcription/LocalWhisperProvider'
 import type { PromptVocabulary } from '../transcription/PromptVocabulary'
 import type { SessionManager } from '../session/SessionManager'
+import type { SettingsStore } from '../config/SettingsStore'
+import { GeminiProvider } from '../llm/GeminiProvider'
+import { UnconfiguredLLMProvider } from '../llm/UnconfiguredLLMProvider'
 
 export function registerIpcHandlers(
-  transcriptionProvider: TranscriptionProvider,
+  transcriptionProvider: LocalWhisperProvider,
   sessionManager: SessionManager,
   promptVocabulary: PromptVocabulary,
-  webContents: WebContents
+  webContents: WebContents,
+  settingsStore: SettingsStore
 ): void {
   ipcMain.handle(
     IPC_CHANNELS.TRANSCRIBE_CHUNK,
@@ -117,6 +125,69 @@ export function registerIpcHandlers(
     IPC_CHANNELS.SET_MAX_PROMPT_TOKENS,
     async (_event, request: SetMaxPromptTokensRequest): Promise<PromptBudget> => {
       return sessionManager.setMaxPromptTokens(request.maxTokens)
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.GET_SETTINGS, async (): Promise<SettingsView> => {
+    return settingsStore.toView()
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_SETTINGS,
+    async (_event, request: UpdateSettingsRequest): Promise<SettingsView> => {
+      if (request.llmApiKey !== undefined || request.llmModelId !== undefined) {
+        const current = settingsStore.getLLMConfig()
+        const apiKey = request.llmApiKey ?? current.apiKey
+        const modelId = request.llmModelId ?? current.modelId
+        settingsStore.setLLMConfig(apiKey, modelId)
+        try {
+          sessionManager.setLLMProvider(new GeminiProvider(apiKey, modelId))
+        } catch (err) {
+          sessionManager.setLLMProvider(new UnconfiguredLLMProvider((err as Error).message))
+        }
+      }
+
+      if (request.whisperModelId !== undefined || request.whisperDevice !== undefined) {
+        const current = settingsStore.getWhisperConfig()
+        const modelId = request.whisperModelId ?? current.modelId
+        const device = request.whisperDevice ?? current.device
+        settingsStore.setWhisperConfig(modelId, device)
+        transcriptionProvider.setModel(modelId, device)
+        promptVocabulary.setModel(modelId)
+      }
+
+      if (request.vaultRootPath !== undefined || request.vaultWriteMode !== undefined || request.vaultCliRootPath !== undefined) {
+        settingsStore.setVaultConfig({
+          vaultRootPath: request.vaultRootPath,
+          writeMode: request.vaultWriteMode,
+          cliRootPath: request.vaultCliRootPath
+        })
+        sessionManager.updateVaultConfig(settingsStore.getVaultConfig())
+      }
+
+      return settingsStore.toView()
+    }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.LIST_CAMPAIGN_FOLDERS, async (): Promise<CampaignFolderView[]> => {
+    return sessionManager.listCampaignFolders()
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.SET_CAMPAIGN_OVERRIDE,
+    async (_event, request: SetCampaignOverrideRequest): Promise<CampaignFolderView[]> => {
+      settingsStore.setCampaignOverride(request.folderName, request.override)
+      sessionManager.setCampaignOverrides(settingsStore.getCampaignOverrides())
+      return sessionManager.listCampaignFolders()
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.DELETE_CAMPAIGN_OVERRIDE,
+    async (_event, folderName: string): Promise<CampaignFolderView[]> => {
+      settingsStore.deleteCampaignOverride(folderName)
+      sessionManager.setCampaignOverrides(settingsStore.getCampaignOverrides())
+      return sessionManager.listCampaignFolders()
     }
   )
 
