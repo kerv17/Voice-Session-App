@@ -55,6 +55,9 @@ export class SessionState {
    * these are tracked directly rather than per-path like the entity fact accumulation above. */
   private cumulativeSessionBullets: string[] = []
   private cumulativeCombatEvents: CombatLogEvent[] = []
+  /** Every bullet extracted this session, never cleared on approval — the end-of-session recap
+   * cross-checks against the whole session, not just what's still pending. */
+  private sessionBulletHistory: string[] = []
 
   currentInGameDate: string | null
 
@@ -156,7 +159,12 @@ export class SessionState {
 
   addSessionBullets(bullets: string[]): string[] {
     this.cumulativeSessionBullets.push(...bullets)
+    this.sessionBulletHistory.push(...bullets)
     return this.cumulativeSessionBullets
+  }
+
+  allSessionBullets(): string[] {
+    return [...this.sessionBulletHistory]
   }
 
   addCombatEvents(events: CombatLogEvent[]): CombatLogEvent[] {

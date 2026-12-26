@@ -4,6 +4,7 @@ import LiveTranscriptView, { type TranscriptLine } from './components/LiveTransc
 import ReviewQueue from './components/ReviewQueue'
 import PromptContextPanel from './components/PromptContextPanel'
 import Settings from './components/Settings'
+import SpeakerPanel from './components/SpeakerPanel'
 import { useSessionStore } from './state/sessionStore'
 
 export default function App(): React.JSX.Element {
@@ -18,6 +19,8 @@ export default function App(): React.JSX.Element {
   const dateSuggestion = useSessionStore((s) => s.dateSuggestion)
   const sessionError = useSessionStore((s) => s.sessionError)
   const setHallucinationOverride = useSessionStore((s) => s.setHallucinationOverride)
+
+  const appendLine = useCallback((line: TranscriptLine) => setLines((prev) => [...prev, line]), [])
 
   const toggleHallucination = useCallback(
     (id: number) => {
@@ -72,7 +75,9 @@ export default function App(): React.JSX.Element {
 
       {showSettings && <Settings onClose={() => setShowSettings(false)} />}
 
-      <SessionControls onTranscriptLine={(line) => setLines((prev) => [...prev, line])} />
+      <SessionControls onTranscriptLine={appendLine} />
+
+      <SpeakerPanel />
 
       <PromptContextPanel />
 

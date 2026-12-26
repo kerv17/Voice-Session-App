@@ -19,8 +19,12 @@ import {
   type SettingsView,
   type UpdateSettingsRequest,
   type CampaignFolderView,
-  type SetCampaignOverrideRequest
+  type SetCampaignOverrideRequest,
+  type StartLiveStreamRequest,
+  type SetSpeakerLabelRequest,
+  type SpeakerView
 } from '@shared/types'
+import { LiveStreamController } from '../transcription/LiveStreamController'
 import type { LocalWhisperProvider } from '../transcription/LocalWhisperProvider'
 import type { PromptVocabulary } from '../transcription/PromptVocabulary'
 import type { SessionManager } from '../session/SessionManager'
@@ -54,6 +58,25 @@ export function registerIpcHandlers(
     }
   )
 
+  const liveStream = new LiveStreamController(sessionManager, settingsStore, webContents)
+
+  ipcMain.handle(IPC_CHANNELS.STREAM_START, async (_event, request: StartLiveStreamRequest) => {
+    return liveStream.start(request.sampleRate)
+  })
+  ipcMain.on(IPC_CHANNELS.STREAM_AUDIO, (_event, pcm: ArrayBuffer | Uint8Array) => {
+    liveStream.sendAudio(pcm)
+  })
+  ipcMain.handle(IPC_CHANNELS.STREAM_STOP, async (): Promise<void> => {
+    await liveStream.stop()
+  })
+  ipcMain.handle(IPC_CHANNELS.LIST_SPEAKERS, async (): Promise<SpeakerView[]> => sessionManager.listSpeakers())
+  ipcMain.handle(
+    IPC_CHANNELS.SET_SPEAKER_LABEL,
+    async (_event, request: SetSpeakerLabelRequest): Promise<SpeakerView[]> =>
+      sessionManager.setSpeakerLabel(request.speakerId, request.label)
+  )
+  ipcMain.handle(IPC_CHANNELS.LIST_PARTY, async (): Promise<string[]> => sessionManager.listPartyMembers())
+
   ipcMain.handle(IPC_CHANNELS.LIST_CAMPAIGNS, async (): Promise<CampaignOption[]> => {
     return sessionManager.listCampaigns()
   })
@@ -66,18 +89,24 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(IPC_CHANNELS.STOP_SESSION, async (): Promise<void> => {
+    // Let Deepgram flush its last words into the session before the session closes.
+    await liveStream.stop()
     sessionManager.stop()
   })
 
   ipcMain.handle(
     IPC_CHANNELS.APPEND_TRANSCRIPT,
     async (_event, request: AppendTranscriptRequest): Promise<void> => {
-      sessionManager.appendTranscript(request.text, request.language)
+      sessionManager.appendTranscript(request.text, request.language, request.speaker ?? null, request.offsetMs)
     }
   )
 
   ipcMain.handle(IPC_CHANNELS.TRIGGER_EXTRACTION, async (): Promise<void> => {
     await sessionManager.triggerExtractionNow()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.GENERATE_RECAP, async (): Promise<ProposalView> => {
+    return sessionManager.generateRecap()
   })
 
   ipcMain.handle(IPC_CHANNELS.LIST_PROPOSALS, async (): Promise<ProposalView[]> => {
@@ -145,6 +174,34 @@ export function registerIpcHandlers(
         } catch (err) {
           sessionManager.setLLMProvider(new UnconfiguredLLMProvider((err as Error).message))
         }
+      }
+
+      if (
+        request.transcriptionProvider !== undefined ||
+        request.deepgramApiKey !== undefined ||
+        request.deepgramLanguage !== undefined ||
+        request.sonioxApiKey !== undefined
+      ) {
+        settingsStore.setTranscriptionConfig({
+          provider: request.transcriptionProvider,
+          deepgramApiKey: request.deepgramApiKey,
+          deepgramLanguage: request.deepgramLanguage,
+          sonioxApiKey: request.sonioxApiKey
+        })
+      }
+
+      if (request.mechanicsGroups !== undefined || request.transcriptCleanup !== undefined) {
+        settingsStore.setVocabularyConfig({
+          mechanicsGroups: request.mechanicsGroups?.map((g) => ({
+            ...g,
+            name: g.name.trim() || 'Untitled',
+            terms: g.terms.map((t) => t.trim()).filter(Boolean)
+          })),
+          transcriptCleanup: request.transcriptCleanup
+        })
+        const vocab = settingsStore.getVocabularyConfig()
+        sessionManager.setMechanicsTerms(settingsStore.getEnabledMechanicsTerms())
+        sessionManager.setCleanupEnabled(vocab.transcriptCleanup)
       }
 
       if (request.whisperModelId !== undefined || request.whisperDevice !== undefined) {

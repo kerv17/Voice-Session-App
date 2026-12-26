@@ -1,3 +1,7 @@
+import type { TermGroup } from './commonMechanicsTerms'
+
+export type { TermGroup }
+
 export const IPC_CHANNELS = {
   TRANSCRIBE_CHUNK: 'transcription:chunk',
   LIST_CAMPAIGNS: 'session:listCampaigns',
@@ -5,6 +9,13 @@ export const IPC_CHANNELS = {
   STOP_SESSION: 'session:stop',
   APPEND_TRANSCRIPT: 'session:appendTranscript',
   TRIGGER_EXTRACTION: 'session:triggerExtraction',
+  GENERATE_RECAP: 'session:generateRecap',
+  STREAM_START: 'transcription:streamStart',
+  STREAM_AUDIO: 'transcription:streamAudio',
+  STREAM_STOP: 'transcription:streamStop',
+  LIST_SPEAKERS: 'session:listSpeakers',
+  SET_SPEAKER_LABEL: 'session:setSpeakerLabel',
+  LIST_PARTY: 'session:listParty',
   LIST_PROPOSALS: 'session:listProposals',
   APPROVE_PROPOSAL: 'session:approveProposal',
   REJECT_PROPOSAL: 'session:rejectProposal',
@@ -23,7 +34,9 @@ export const IPC_CHANNELS = {
   EVENT_EXTRACTION_CYCLE: 'session:event:extractionCycle',
   EVENT_PROPOSAL_APPLIED: 'session:event:proposalApplied',
   EVENT_PROPOSAL_REJECTED: 'session:event:proposalRejected',
-  EVENT_SESSION_ERROR: 'session:event:error'
+  EVENT_SESSION_ERROR: 'session:event:error',
+  EVENT_LIVE_TURN: 'transcription:event:turn',
+  EVENT_LIVE_INTERIM: 'transcription:event:interim'
 } as const
 
 export interface TranscribeChunkRequest {
@@ -68,14 +81,47 @@ export interface SessionStartedInfo {
   workingRoot: string
 }
 
+export interface SpeakerView {
+  /** Diarization speaker number from the streaming provider. */
+  id: number
+  /** "Locuteur N" until the DM names the voice, then e.g. "MJ" or a PC name. */
+  label: string
+  named: boolean
+}
+
+export interface SetSpeakerLabelRequest {
+  speakerId: number
+  label: string
+}
+
+/** One finished line from the streaming provider, already recorded in the session. */
+export interface LiveTurnEvent {
+  text: string
+  speaker: SpeakerView | null
+  offsetMs: number
+}
+
+export type TranscriptionProviderOption = 'local' | 'deepgram' | 'soniox'
+export type DeepgramLanguageOption = 'multi' | 'fr' | 'en'
+
+export interface StartLiveStreamRequest {
+  sampleRate: number
+}
+
 export interface AppendTranscriptRequest {
   text: string
   language: string
+  /** Who spoke this segment, when the transcription provider can tell (e.g. "Aiko (Kenji)",
+   * "MJ", or a raw "Locuteur 2" until it's matched to a player). Omitted/null = unknown. */
+  speaker?: string | null
+  /** Milliseconds since the session started, when the caller knows it more precisely than
+   * "now" (streaming providers report word timings). */
+  offsetMs?: number
 }
 
 export interface ProposalView {
   id: string
-  kind: 'npc' | 'location' | 'interaction' | 'combatLog' | 'sessionJournal'
+  kind: 'npc' | 'location' | 'interaction' | 'combatLog' | 'sessionJournal' | 'sessionRecap'
   action: 'create' | 'update'
   /** Vault-relative, for display — never the raw filesystem path. */
   displayPath: string
@@ -187,6 +233,15 @@ export interface PromptBudget {
 export type WhisperDeviceOption = 'auto' | 'cpu' | 'dml' | 'cuda'
 
 export interface SettingsView {
+  transcriptionProvider: TranscriptionProviderOption
+  deepgramApiKey: string
+  deepgramLanguage: DeepgramLanguageOption
+  sonioxApiKey: string
+  /** Rules vocabulary in switchable groups; enabled groups are sent as key terms and used by the
+   * cleanup pass. */
+  mechanicsGroups: TermGroup[]
+  /** Snap near-miss spell/mechanics/name spellings to their real spelling. */
+  transcriptCleanup: boolean
   llmApiKey: string
   llmModelId: string
   whisperModelId: string
@@ -197,6 +252,12 @@ export interface SettingsView {
 }
 
 export interface UpdateSettingsRequest {
+  transcriptionProvider?: TranscriptionProviderOption
+  deepgramApiKey?: string
+  deepgramLanguage?: DeepgramLanguageOption
+  sonioxApiKey?: string
+  mechanicsGroups?: TermGroup[]
+  transcriptCleanup?: boolean
   llmApiKey?: string
   llmModelId?: string
   whisperModelId?: string

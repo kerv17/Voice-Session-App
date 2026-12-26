@@ -13,4 +13,8 @@ export class UnconfiguredLLMProvider implements LLMProvider {
   async disambiguate(): Promise<never> {
     throw new Error(`LLM provider not configured: ${this.reason}`)
   }
+
+  async summarizeSession(): Promise<never> {
+    throw new Error(`LLM provider not configured: ${this.reason}`)
+  }
 }

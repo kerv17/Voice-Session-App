@@ -82,6 +82,9 @@ app.whenReady().then(() => {
   const promptVocabulary = new PromptVocabulary(whisperModelId)
   const sessionManager = new SessionManager(settingsStore.getVaultConfig(), llm, promptVocabulary)
   sessionManager.setCampaignOverrides(settingsStore.getCampaignOverrides())
+  const vocab = settingsStore.getVocabularyConfig()
+  sessionManager.setMechanicsTerms(settingsStore.getEnabledMechanicsTerms())
+  sessionManager.setCleanupEnabled(vocab.transcriptCleanup)
   const transcriptionProvider = new LocalWhisperProvider(whisperModelId, whisperDevice)
   registerIpcHandlers(transcriptionProvider, sessionManager, promptVocabulary, mainWindow.webContents, settingsStore)
 

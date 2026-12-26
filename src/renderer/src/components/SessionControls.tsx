@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAudioCapture, DEFAULT_SILENCE_LEVEL_THRESHOLD, METER_VISUAL_MAX } from '../hooks/useAudioCapture'
 import { useSessionStore } from '../state/sessionStore'
 import CampaignSelector from './CampaignSelector'
@@ -54,6 +54,35 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
 
   const audio = useAudioCapture({ language, onTranscribed: handleTranscribed })
 
+  // Deepgram mode: lines arrive from main already recorded in the session (transcript note +
+  // extraction), so they're only displayed here — never re-sent via appendTranscript.
+  const setSpeakers = useSessionStore((s) => s.setSpeakers)
+  const setInterimText = useSessionStore((s) => s.setInterimText)
+  useEffect(() => {
+    const offTurn = window.api.onLiveTurn((turn) => {
+      setInterimText('')
+      onTranscriptLine({
+        id: nextIdRef.current++,
+        text: turn.text,
+        detectedLanguage: null,
+        durationMs: 0,
+        timestamp: new Date(),
+        isHallucination: false,
+        speakerId: turn.speaker?.id ?? null,
+        offsetMs: turn.offsetMs
+      })
+      const known = useSessionStore.getState().speakers
+      if (turn.speaker && !known.some((s) => s.id === turn.speaker!.id)) {
+        void window.api.listSpeakers().then(setSpeakers)
+      }
+    })
+    const offInterim = window.api.onLiveInterim((text) => setInterimText(text))
+    return () => {
+      offTurn()
+      offInterim()
+    }
+  }, [onTranscriptLine, setSpeakers, setInterimText])
+
   const startSession = useCallback(async () => {
     setStartError(null)
     if (!selectedCampaignId) {
@@ -61,13 +90,21 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
       return
     }
     try {
+      const settings = await window.api.getSettings()
       const info = await window.api.startSession({ campaignId: selectedCampaignId, sessionNumber })
       storeSessionStarted(info)
-      await audio.start()
+      try {
+        await audio.start(settings.transcriptionProvider)
+      } catch (err) {
+        // Don't leave a backend session running with no audio behind it.
+        await window.api.stopSession()
+        storeSessionStopped()
+        throw err
+      }
     } catch (err) {
       setStartError((err as Error).message)
     }
-  }, [selectedCampaignId, sessionNumber, storeSessionStarted, audio])
+  }, [selectedCampaignId, sessionNumber, storeSessionStarted, storeSessionStopped, audio])
 
   const stopSession = useCallback(() => {
     audio.stop()
@@ -84,6 +121,21 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
       setExtracting(false)
     }
   }, [])
+
+  const upsertProposals = useSessionStore((s) => s.upsertProposals)
+  const setSessionError = useSessionStore((s) => s.setSessionError)
+  const [recapping, setRecapping] = useState(false)
+  const generateRecap = useCallback(async () => {
+    setRecapping(true)
+    try {
+      const proposal = await window.api.generateRecap()
+      upsertProposals([proposal])
+    } catch (err) {
+      setSessionError((err as Error).message)
+    } finally {
+      setRecapping(false)
+    }
+  }, [upsertProposals, setSessionError])
 
   return (
     <div style={{ marginBottom: 12 }}>
@@ -121,6 +173,16 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
         {sessionActive && (
           <button onClick={() => void extractNow()} disabled={extracting} style={{ padding: '4px 10px', fontSize: 12 }}>
             {extracting ? 'Extracting…' : 'Extract now'}
+          </button>
+        )}
+        {sessionActive && (
+          <button
+            onClick={() => void generateRecap()}
+            disabled={recapping}
+            title="Writes the end-of-session recap from the full transcript and adds it to the review queue. Approve it before stopping the session."
+            style={{ padding: '4px 10px', fontSize: 12 }}
+          >
+            {recapping ? 'Writing recap…' : 'Session recap'}
           </button>
         )}
         <span style={{ opacity: 0.7 }}>{audio.status}</span>

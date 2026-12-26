@@ -7,9 +7,17 @@ import type { CampaignProfile } from '../vault/campaignProfiles.default'
 import { VaultReader } from '../vault/VaultReader'
 import { NoteMatcher } from '../vault/NoteMatcher'
 import { CliReferenceIndex } from '../vault/CliReferenceIndex'
-import { apply } from '../vault/NoteWriter'
+import { apply, readExistingNote } from '../vault/NoteWriter'
+import { walkMarkdownFiles } from '../vault/walkMarkdownFiles'
+import { readFile } from 'node:fs/promises'
+import { prepareKeyterms } from '../transcription/DeepgramStream'
+import { extractWikilinkLabels } from '../vault/wikilinks'
+import { TermCorrector } from '../transcription/TermCorrector'
+import { DEFAULT_MECHANICS_TERMS } from '@shared/commonMechanicsTerms'
+import { proposeSessionRecapNote, sessionRecapPath } from '../vault/writers/SessionRecapWriter'
 import { runExtractionCycle, type OrchestratorContext } from '../extraction/ExtractionOrchestrator'
 import { RollingTranscriptBuffer } from './RollingTranscriptBuffer'
+import { SessionTranscriptLog, formatTranscriptLine, transcriptNotePath } from './SessionTranscriptLog'
 import { ExtractionScheduler } from './ExtractionScheduler'
 import { SessionState, type TrackedProposal } from './SessionState'
 import { prepareWorkingRoot, seedInGameDate } from './VaultWorkspace'
@@ -25,7 +33,8 @@ import type {
   PromptBudget,
   PromptEntityKind,
   CampaignFolderView,
-  CampaignProfileOverride
+  CampaignProfileOverride,
+  SpeakerView
 } from '@shared/types'
 
 const EXTRACTION_INTERVAL_MS = 100_000 // ~100s, within the plan's 90-120s target cadence
@@ -41,6 +50,14 @@ interface ActiveSession {
   ctx: OrchestratorContext
   language: string
   extracting: boolean
+  transcriptLog: SessionTranscriptLog
+  startedAtMs: number
+  /** Diarization speaker number -> name the DM assigned ("MJ", a PC name, …). */
+  speakerLabels: Map<number, string>
+  /** Speaker numbers heard so far this session, in order of first appearance. */
+  speakersSeen: number[]
+  /** Fixes near-miss spell/mechanics/name spellings; null until built (it loads in the background). */
+  corrector: TermCorrector | null
 }
 
 /**
@@ -56,6 +73,8 @@ export class SessionManager extends EventEmitter {
   private active: ActiveSession | null = null
   private cli: CliReferenceIndex
   private campaignOverrides: Record<string, CampaignProfileOverride> = {}
+  private mechanicsTerms: string[] = DEFAULT_MECHANICS_TERMS
+  private cleanupEnabled = true
 
   constructor(
     private appConfig: AppConfig,
@@ -131,6 +150,11 @@ export class SessionManager extends EventEmitter {
     return this.active !== null
   }
 
+  /** Milliseconds since the active session started (0 when none is active). */
+  elapsedMs(): number {
+    return this.active ? Date.now() - this.active.startedAtMs : 0
+  }
+
   async start(campaignId: string, sessionNumber: number): Promise<SessionStartedInfo> {
     if (this.active) throw new Error('A session is already active — stop it before starting a new one')
 
@@ -157,6 +181,12 @@ export class SessionManager extends EventEmitter {
     const session = new SessionState(campaignId, sessionNumber, initialDate)
     const buffer = new RollingTranscriptBuffer()
     const scheduler = new ExtractionScheduler(EXTRACTION_INTERVAL_MS, () => void this.tick())
+    const startedAt = new Date()
+    const transcriptLog = new SessionTranscriptLog(
+      transcriptNotePath(ctx.campaignRootAbsolute, profile.sessionJournalFolder, sessionNumber),
+      sessionNumber,
+      startedAt
+    )
 
     this.active = {
       campaignId,
@@ -168,11 +198,21 @@ export class SessionManager extends EventEmitter {
       scheduler,
       ctx,
       language: profile.language,
-      extracting: false
+      extracting: false,
+      transcriptLog,
+      startedAtMs: startedAt.getTime(),
+      speakerLabels: new Map(),
+      speakersSeen: [],
+      corrector: null
     }
     // A previous campaign's names aren't meaningful vocabulary for this one.
     this.promptVocabulary.reset()
     scheduler.start()
+    void this.buildCorrector()
+      .then((corrector) => {
+        if (this.active?.transcriptLog === transcriptLog) this.active.corrector = corrector
+      })
+      .catch((err) => this.emit('error', `Transcript cleanup unavailable: ${(err as Error).message}`))
 
     return { campaignId, sessionNumber, isDryRun, workingRoot }
   }
@@ -180,6 +220,7 @@ export class SessionManager extends EventEmitter {
   stop(): void {
     if (!this.active) return
     this.active.scheduler.stop()
+    void this.active.transcriptLog.flush()
     this.active = null
   }
 
@@ -216,10 +257,126 @@ export class SessionManager extends EventEmitter {
     return this.promptVocabulary.getBudget()
   }
 
-  appendTranscript(text: string, language: string): void {
-    if (!this.active) return
-    this.active.buffer.append(text)
+  /** The rules vocabulary from Settings, used for key terms and the cleanup pass. */
+  setMechanicsTerms(terms: string[]): void {
+    this.mechanicsTerms = terms
+  }
+
+  setCleanupEnabled(enabled: boolean): void {
+    this.cleanupEnabled = enabled
+  }
+
+  /** Vocabulary for the cleanup pass: party and vault names, every spell and feat in Mechanics/CLI,
+   * and the rules terms. Monsters and items are left out on purpose — there are thousands, and
+   * short monster names would "correct" ordinary French words. */
+  private async buildCorrector(): Promise<TermCorrector> {
+    const active = this.active
+    if (!active) return new TermCorrector([])
+    const [keyterms, cliNames, npcs, locations] = await Promise.all([
+      this.buildKeyterms(Number.MAX_SAFE_INTEGER),
+      this.cli.allNames(['spell', 'feat']),
+      active.ctx.reader.indexNpcs(),
+      active.ctx.reader.indexLocations()
+    ])
+    return new TermCorrector([
+      ...keyterms,
+      ...npcs.flatMap((e) => [e.name, ...e.aliases]),
+      ...locations.flatMap((e) => [e.name, ...e.aliases]),
+      ...cliNames
+    ].filter((t) => !this.mechanicsTerms.includes(t)), this.mechanicsTerms)
+  }
+
+  /** Records one transcribed segment: appended to the on-disk transcript note, and fed (with its
+   * speaker label, when known) to the rolling buffer so extraction knows who said what. */
+  appendTranscript(
+    text: string,
+    language: string,
+    speaker: string | null = null,
+    offsetMs?: number,
+    speakerId: number | null = null
+  ): string | null {
+    if (!this.active) return null
+    if (text.trim().length === 0) return null
+    if (this.cleanupEnabled && this.active.corrector) text = this.active.corrector.correct(text).text
+    const entry = {
+      text,
+      speaker,
+      speakerId,
+      offsetMs: offsetMs ?? Date.now() - this.active.startedAtMs
+    }
+    void this.active.transcriptLog.append(entry)
+    this.active.buffer.append(speaker ? formatTranscriptLine(entry) : text)
     if (language) this.active.language = language
+    return text
+  }
+
+  /** Records one diarized turn from the streaming provider, labelled with the name the DM gave
+   * that voice (or "Locuteur N" until they do). Returns the label used, for display. */
+  appendDiarizedTurn(
+    text: string,
+    speakerId: number | null,
+    offsetMs: number
+  ): { speaker: SpeakerView | null; text: string } | null {
+    const active = this.active
+    if (!active) return null
+    let view: SpeakerView | null = null
+    if (speakerId !== null) {
+      if (!active.speakersSeen.includes(speakerId)) active.speakersSeen.push(speakerId)
+      view = this.speakerView(speakerId)
+    }
+    const recorded = this.appendTranscript(text, active.language, view?.label ?? null, offsetMs, speakerId)
+    return recorded === null ? null : { speaker: view, text: recorded }
+  }
+
+  listSpeakers(): SpeakerView[] {
+    if (!this.active) return []
+    return this.active.speakersSeen.map((id) => this.speakerView(id))
+  }
+
+  /** Names a diarized voice. Past lines in the transcript note are relabelled too. */
+  async setSpeakerLabel(speakerId: number, label: string): Promise<SpeakerView[]> {
+    const active = this.active
+    if (!active) throw new Error('No active session')
+    const trimmed = label.trim()
+    if (trimmed) active.speakerLabels.set(speakerId, trimmed)
+    else active.speakerLabels.delete(speakerId)
+    await active.transcriptLog.relabel(speakerId, this.speakerView(speakerId).label)
+    return this.listSpeakers()
+  }
+
+  private speakerView(id: number): SpeakerView {
+    const named = this.active?.speakerLabels.get(id)
+    return { id, label: named ?? `Locuteur ${id + 1}`, named: named !== undefined }
+  }
+
+  /** Player-character names from the campaign's party folder (one note per PC). */
+  async listPartyMembers(): Promise<string[]> {
+    const active = this.active
+    if (!active) return []
+    const files = await walkMarkdownFiles(join(active.ctx.campaignRootAbsolute, active.profile.partyFolder))
+    return files.map((f) => basename(f, '.md')).sort((a, b) => a.localeCompare(b))
+  }
+
+  /**
+   * Words for the streaming provider to listen for, most important first: PC names, then the
+   * NPCs/places/items picked in the vocabulary panel, then everything the PC notes link to (their
+   * spells, items and features — mostly English names said in the middle of French speech).
+   */
+  async buildKeyterms(max?: number): Promise<string[]> {
+    const active = this.active
+    if (!active) return []
+    const partyFiles = await walkMarkdownFiles(join(active.ctx.campaignRootAbsolute, active.profile.partyFolder))
+    const party = partyFiles.map((f) => basename(f, '.md'))
+    const selection = this.promptVocabulary.getSelection()
+    const linked: string[] = []
+    for (const file of partyFiles) {
+      const content = await readFile(file, 'utf-8').catch(() => '')
+      linked.push(...extractWikilinkLabels(content))
+    }
+    return prepareKeyterms(
+      [...party, ...selection.npcs, ...selection.locations, ...selection.items, ...linked, ...this.mechanicsTerms],
+      max
+    )
   }
 
   /** Forces an extraction cycle immediately rather than waiting for the timer — used for a
@@ -255,6 +412,50 @@ export class SessionManager extends EventEmitter {
     } finally {
       active.extracting = false
     }
+  }
+
+  /**
+   * Writes the end-of-session recap from the whole transcript and queues it for review like any
+   * other proposal (nothing lands on disk until approved). Run it before stopping the session —
+   * approval needs the session to still be active. Safe to run again: it regenerates the same
+   * pending proposal (same path) rather than adding a second one.
+   */
+  async generateRecap(): Promise<ProposalView> {
+    const active = this.active
+    if (!active) throw new Error('No active session')
+    if (!this.llm.summarizeSession) throw new Error('The configured LLM provider cannot write session recaps')
+
+    await active.transcriptLog.flush()
+    const transcript = active.transcriptLog.entries.map((e) => formatTranscriptLine(e)).join('\n')
+    if (transcript.trim().length === 0) throw new Error('Nothing has been transcribed yet this session')
+
+    const partyFiles = await walkMarkdownFiles(join(active.ctx.campaignRootAbsolute, active.profile.partyFolder))
+    const party = partyFiles.map((f) => basename(f, '.md'))
+
+    const recapMarkdown = await this.llm.summarizeSession({
+      sessionNumber: active.session.sessionNumber,
+      transcript,
+      language: active.language,
+      party,
+      sessionBullets: active.session.allSessionBullets()
+    })
+
+    const recapInput = {
+      campaignRootAbsolute: active.ctx.campaignRootAbsolute,
+      sessionJournalFolder: active.profile.sessionJournalFolder,
+      sessionNumber: active.session.sessionNumber,
+      campaign: active.profile.displayName,
+      date: new Date().toISOString().slice(0, 10),
+      recapMarkdown
+    }
+    const existing = await readExistingNote(
+      sessionRecapPath(recapInput.campaignRootAbsolute, recapInput.sessionJournalFolder, recapInput.sessionNumber)
+    )
+    const change = proposeSessionRecapNote({ ...recapInput, existing })
+
+    const proposal = active.session.updatePending(change.path, change, [])
+    const view = this.toProposalView(proposal)
+    return view
   }
 
   listPendingProposals(): ProposalView[] {

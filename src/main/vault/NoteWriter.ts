@@ -5,7 +5,7 @@ import { atomicWriteFile } from './atomicWrite'
 import type { MatchResult } from './NoteMatcher'
 
 export interface ProposedChange {
-  kind: 'npc' | 'location' | 'interaction' | 'combatLog' | 'sessionJournal'
+  kind: 'npc' | 'location' | 'interaction' | 'combatLog' | 'sessionJournal' | 'sessionRecap'
   action: 'create' | 'update'
   /** Absolute path to write. */
   path: string

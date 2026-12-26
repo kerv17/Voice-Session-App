@@ -19,7 +19,11 @@ import {
   type SettingsView,
   type UpdateSettingsRequest,
   type CampaignFolderView,
-  type SetCampaignOverrideRequest
+  type SetCampaignOverrideRequest,
+  type StartLiveStreamRequest,
+  type SetSpeakerLabelRequest,
+  type SpeakerView,
+  type LiveTurnEvent
 } from '@shared/types'
 
 const api = {
@@ -33,6 +37,27 @@ const api = {
   appendTranscript: (request: AppendTranscriptRequest): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.APPEND_TRANSCRIPT, request),
   triggerExtraction: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_EXTRACTION),
+  generateRecap: (): Promise<ProposalView> => ipcRenderer.invoke(IPC_CHANNELS.GENERATE_RECAP),
+
+  streamStart: (request: StartLiveStreamRequest): Promise<{ keyterms: string[] }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.STREAM_START, request),
+  /** Fire-and-forget: ~10 audio frames a second, no reply needed. */
+  streamAudio: (pcm: ArrayBuffer): void => ipcRenderer.send(IPC_CHANNELS.STREAM_AUDIO, pcm),
+  streamStop: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.STREAM_STOP),
+  listSpeakers: (): Promise<SpeakerView[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_SPEAKERS),
+  setSpeakerLabel: (request: SetSpeakerLabelRequest): Promise<SpeakerView[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_SPEAKER_LABEL, request),
+  listParty: (): Promise<string[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_PARTY),
+  onLiveTurn: (cb: (event: LiveTurnEvent) => void): (() => void) => {
+    const listener = (_: unknown, payload: LiveTurnEvent): void => cb(payload)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_LIVE_TURN, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_LIVE_TURN, listener)
+  },
+  onLiveInterim: (cb: (text: string) => void): (() => void) => {
+    const listener = (_: unknown, text: string): void => cb(text)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_LIVE_INTERIM, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_LIVE_INTERIM, listener)
+  },
   listProposals: (): Promise<ProposalView[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_PROPOSALS),
   approveProposal: (request: ApproveProposalRequest): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVE_PROPOSAL, request),

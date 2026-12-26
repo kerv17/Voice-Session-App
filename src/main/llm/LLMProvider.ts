@@ -1,5 +1,8 @@
 import type { ExtractionResult } from './schema/extractionResult.schema'
 import type { DisambiguationCandidate } from './prompts/disambiguation.prompt'
+import type { SessionRecapContext } from './prompts/sessionRecap.prompt'
+
+export type { SessionRecapContext }
 
 export interface ExtractionContext {
   /** The new, unprocessed portion of the session transcript to extract from. */
@@ -31,4 +34,7 @@ export interface LLMProvider {
   /** Last-resort entity resolution — only called when deterministic heuristics
    * (matchHeuristics.ts) leave a genuine tie or no confident match. */
   disambiguate(context: DisambiguationContext): Promise<DisambiguationResult>
+  /** End-of-session recap as Obsidian markdown (Résumé / Qui a fait quoi / …). Optional so
+   * test doubles and providers that don't support it still satisfy the interface. */
+  summarizeSession?(context: SessionRecapContext): Promise<string>
 }

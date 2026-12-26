@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import { GoogleGenAI, Type } from '@google/genai'
-import type { LLMProvider, ExtractionContext, DisambiguationContext, DisambiguationResult } from './LLMProvider'
+import type {
+  LLMProvider,
+  ExtractionContext,
+  DisambiguationContext,
+  DisambiguationResult,
+  SessionRecapContext
+} from './LLMProvider'
+import { buildSessionRecapSystemInstruction, buildSessionRecapUserPrompt } from './prompts/sessionRecap.prompt'
 import { extractionResultSchema, type ExtractionResult } from './schema/extractionResult.schema'
 import { buildExtractionSystemInstruction, buildExtractionUserPrompt } from './prompts/extraction.prompt'
 import {
@@ -190,5 +197,16 @@ export class GeminiProvider implements LLMProvider {
       matchIndex: parsed.matchIndex === -1 ? null : parsed.matchIndex,
       reason: parsed.reason
     }
+  }
+
+  async summarizeSession(context: SessionRecapContext): Promise<string> {
+    const response = await this.client.models.generateContent({
+      model: this.modelId,
+      contents: buildSessionRecapUserPrompt(context),
+      config: { systemInstruction: buildSessionRecapSystemInstruction() }
+    })
+    const text = response.text?.trim()
+    if (!text) throw new Error('GeminiProvider: empty response text (summarizeSession)')
+    return text
   }
 }

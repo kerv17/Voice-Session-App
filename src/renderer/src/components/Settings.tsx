@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { CampaignFolderView, CampaignProfileOverride, SettingsView, WhisperDeviceOption } from '@shared/types'
+import type {
+  CampaignFolderView,
+  CampaignProfileOverride,
+  DeepgramLanguageOption,
+  SettingsView,
+  TranscriptionProviderOption,
+  WhisperDeviceOption
+} from '@shared/types'
+import type { TermGroup } from '@shared/commonMechanicsTerms'
+import TermGroupsEditor from './TermGroupsEditor'
 
 const WHISPER_MODEL_OPTIONS = [
   { value: 'onnx-community/whisper-tiny', label: 'tiny — fastest, least accurate' },
@@ -182,6 +191,8 @@ export default function Settings({ onClose }: { onClose: () => void }): React.JS
   const [llmStatus, setLlmStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [llmError, setLlmError] = useState<string | null>(null)
 
+  const [deepgramKeyDraft, setDeepgramKeyDraft] = useState('')
+  const [sonioxKeyDraft, setSonioxKeyDraft] = useState('')
   const [vaultRootDraft, setVaultRootDraft] = useState('')
   const [cliRootDraft, setCliRootDraft] = useState('')
 
@@ -194,6 +205,8 @@ export default function Settings({ onClose }: { onClose: () => void }): React.JS
       setSettings(s)
       setLlmApiKey(s.llmApiKey)
       setLlmModelId(s.llmModelId)
+      setDeepgramKeyDraft(s.deepgramApiKey)
+      setSonioxKeyDraft(s.sonioxApiKey)
       setVaultRootDraft(s.vaultRootPath)
       setCliRootDraft(s.vaultCliRootPath)
     })
@@ -213,6 +226,33 @@ export default function Settings({ onClose }: { onClose: () => void }): React.JS
       setLlmError((err as Error).message)
     }
   }, [llmApiKey, llmModelId])
+
+  const updateTranscriptionProvider = useCallback(async (transcriptionProvider: TranscriptionProviderOption) => {
+    setSettings(await window.api.updateSettings({ transcriptionProvider }))
+  }, [])
+
+  const updateDeepgramLanguage = useCallback(async (deepgramLanguage: DeepgramLanguageOption) => {
+    setSettings(await window.api.updateSettings({ deepgramLanguage }))
+  }, [])
+
+  const commitDeepgramKey = useCallback(async () => {
+    if (!settings || deepgramKeyDraft === settings.deepgramApiKey) return
+    setSettings(await window.api.updateSettings({ deepgramApiKey: deepgramKeyDraft.trim() }))
+  }, [settings, deepgramKeyDraft])
+
+  const commitSonioxKey = useCallback(async () => {
+    if (!settings || sonioxKeyDraft === settings.sonioxApiKey) return
+    setSettings(await window.api.updateSettings({ sonioxApiKey: sonioxKeyDraft.trim() }))
+  }, [settings, sonioxKeyDraft])
+
+  const updateMechanicsGroups = useCallback(async (mechanicsGroups: TermGroup[]) => {
+    setSettings((prev) => (prev ? { ...prev, mechanicsGroups } : prev)) // instant checkbox feedback
+    setSettings(await window.api.updateSettings({ mechanicsGroups }))
+  }, [])
+
+  const updateCleanup = useCallback(async (transcriptCleanup: boolean) => {
+    setSettings(await window.api.updateSettings({ transcriptCleanup }))
+  }, [])
 
   const updateWhisperModel = useCallback(async (whisperModelId: string) => {
     setSettings(await window.api.updateSettings({ whisperModelId }))
@@ -294,6 +334,86 @@ export default function Settings({ onClose }: { onClose: () => void }): React.JS
           {llmStatus === 'saved' && <span style={{ fontSize: 12, color: '#8fbf7f' }}>Saved</span>}
           {llmStatus === 'error' && <span style={{ fontSize: 12, color: '#ff6b6b' }}>{llmError}</span>}
         </div>
+      </div>
+
+      <div style={sectionStyle}>
+        <div style={{ fontSize: 13, fontWeight: 'bold', marginBottom: 8 }}>Transcription</div>
+        <div style={rowStyle}>
+          <span style={{ ...labelStyle, minWidth: 90 }}>Provider</span>
+          <select
+            value={settings.transcriptionProvider}
+            onChange={(e) => void updateTranscriptionProvider(e.target.value as TranscriptionProviderOption)}
+            style={{ flex: 1, fontSize: 12 }}
+          >
+            <option value="soniox">Soniox (cloud, best for French with English terms, speaker labels)</option>
+            <option value="deepgram">Deepgram (cloud, live speaker labels)</option>
+            <option value="local">Local Whisper (offline, no speaker labels)</option>
+          </select>
+        </div>
+        {settings.transcriptionProvider === 'soniox' && (
+          <div style={rowStyle}>
+            <span style={{ ...labelStyle, minWidth: 90 }}>Soniox key</span>
+            <input
+              type="password"
+              value={sonioxKeyDraft}
+              onChange={(e) => setSonioxKeyDraft(e.target.value)}
+              onBlur={() => void commitSonioxKey()}
+              placeholder="from console.soniox.com"
+              style={{ flex: 1, fontSize: 12 }}
+            />
+          </div>
+        )}
+        {settings.transcriptionProvider === 'deepgram' && (
+          <div style={rowStyle}>
+            <span style={{ ...labelStyle, minWidth: 90 }}>Deepgram key</span>
+              <input
+                type="password"
+                value={deepgramKeyDraft}
+                onChange={(e) => setDeepgramKeyDraft(e.target.value)}
+                onBlur={() => void commitDeepgramKey()}
+                placeholder="from console.deepgram.com"
+                style={{ flex: 1, fontSize: 12 }}
+              />
+          </div>
+        )}
+        {settings.transcriptionProvider !== 'local' && (
+          <>
+            <div style={rowStyle}>
+              <span style={{ ...labelStyle, minWidth: 90 }}>Language</span>
+              <select
+                value={settings.deepgramLanguage}
+                onChange={(e) => void updateDeepgramLanguage(e.target.value as DeepgramLanguageOption)}
+                style={{ flex: 1, fontSize: 12 }}
+              >
+                <option value="multi">French + English mixed (recommended)</option>
+                <option value="fr">French only</option>
+                <option value="en">English only</option>
+              </select>
+            </div>
+            <div style={{ fontSize: 11, opacity: 0.6 }}>
+              Party names, the NPCs/places picked in the vocabulary panel, and every spell or item linked from the PC
+              notes are sent as key terms (up to 100 for Deepgram, 300 for Soniox).
+            </div>
+          </>
+        )}
+      </div>
+
+      <div style={sectionStyle}>
+        <div style={{ fontSize: 13, fontWeight: 'bold', marginBottom: 8 }}>Game vocabulary</div>
+        <label style={{ ...rowStyle, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={settings.transcriptCleanup}
+            onChange={(e) => void updateCleanup(e.target.checked)}
+          />
+          Clean up transcripts: fix near-miss spell, feat, mechanics and vault names (e.g. "crown of stories" → Crown of
+          Stars)
+        </label>
+        <div style={{ ...labelStyle, marginBottom: 4 }}>
+          Rules terms said in English, in groups. Checked groups are sent as key terms and used by the cleanup; changes
+          apply from the next session.
+        </div>
+        <TermGroupsEditor groups={settings.mechanicsGroups} onChange={(g) => void updateMechanicsGroups(g)} />
       </div>
 
       <div style={sectionStyle}>

@@ -58,6 +58,17 @@ export class CliReferenceIndex {
     return byCategory
   }
 
+  /** Every display name and alias in the given categories — vocabulary for the transcript cleanup
+   * pass. Returns [] if the CLI folder is missing. */
+  async allNames(categories: Exclude<MechanicCategory, 'other'>[]): Promise<string[]> {
+    const byCategory = await this.ensureLoaded()
+    const names: string[] = []
+    for (const category of categories) {
+      for (const entry of byCategory.get(category) ?? []) names.push(...entry.aliases)
+    }
+    return names
+  }
+
   /** Best match for `term` within `category`, or null if nothing clears the confidence bar. */
   async match(term: string, category: MechanicCategory): Promise<CliEntry | null> {
     if (category === 'other') return null

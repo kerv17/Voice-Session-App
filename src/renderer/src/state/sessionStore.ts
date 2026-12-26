@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { CampaignOption, ProposalView, MechanicLinkView, DateSuggestionView } from '@shared/types'
+import type { CampaignOption, ProposalView, MechanicLinkView, DateSuggestionView, SpeakerView } from '@shared/types'
 import { normalizeTranscriptText } from './normalizeTranscriptText'
 
 interface SessionStoreState {
@@ -14,6 +14,11 @@ interface SessionStoreState {
   mechanicLinks: MechanicLinkView[]
   dateSuggestion: DateSuggestionView | null
   sessionError: string | null
+
+  /** Diarized voices heard this session and the names given to them (Deepgram mode only). */
+  speakers: SpeakerView[]
+  /** In-progress Deepgram text, replaced on every interim result. */
+  interimText: string
 
   /** Learned from manual clicks on transcript lines (see App.tsx's toggleHallucination):
    * normalized segment text -> the user's confirmed classification. Applied to future segments
@@ -32,6 +37,8 @@ interface SessionStoreState {
   setMechanicLinks: (links: MechanicLinkView[]) => void
   setDateSuggestion: (suggestion: DateSuggestionView) => void
   setSessionError: (message: string | null) => void
+  setSpeakers: (speakers: SpeakerView[]) => void
+  setInterimText: (text: string) => void
   setHallucinationOverride: (text: string, isHallucination: boolean) => void
   getHallucinationOverride: (text: string) => boolean | undefined
 }
@@ -48,6 +55,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   mechanicLinks: [],
   dateSuggestion: null,
   sessionError: null,
+  speakers: [],
+  interimText: '',
   hallucinationOverrides: new Map(),
 
   setCampaigns: (campaigns) => set({ campaigns }),
@@ -55,8 +64,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   setSessionNumber: (n) => set({ sessionNumber: n }),
 
   sessionStarted: ({ isDryRun, workingRoot }) =>
-    set({ sessionActive: true, isDryRun, workingRoot, proposals: [], sessionError: null }),
-  sessionStopped: () => set({ sessionActive: false, isDryRun: null, workingRoot: null }),
+    set({ sessionActive: true, isDryRun, workingRoot, proposals: [], sessionError: null, speakers: [], interimText: '' }),
+  sessionStopped: () => set({ sessionActive: false, isDryRun: null, workingRoot: null, interimText: '' }),
 
   upsertProposals: (incoming) =>
     set((state) => {
@@ -69,6 +78,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   setMechanicLinks: (mechanicLinks) => set({ mechanicLinks }),
   setDateSuggestion: (dateSuggestion) => set({ dateSuggestion }),
   setSessionError: (sessionError) => set({ sessionError }),
+  setSpeakers: (speakers) => set({ speakers }),
+  setInterimText: (interimText) => set({ interimText }),
 
   setHallucinationOverride: (text, isHallucination) =>
     set((state) => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { blobToMono16k } from '../audio'
 import { suppressNoise } from '../noiseSuppression'
-import type { TranscriptQuality } from '@shared/types'
+import type { TranscriptQuality, TranscriptionProviderOption } from '@shared/types'
 
 // Segments end on a detected pause rather than a blind timer, so cuts land between sentences
 // instead of through them. MIN prevents overly choppy segments on a quick breath; MAX is a
@@ -72,7 +72,8 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   silenceThreshold: number
   setSilenceThreshold: (v: number) => void
   liveLevel: number
-  start: () => Promise<void>
+  streaming: boolean
+  start: (mode?: TranscriptionProviderOption) => Promise<void>
   stop: () => void
 } {
   const [recording, setRecording] = useState(false)
@@ -102,6 +103,9 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   // Only intervalId is ever read back — analyser/data live in the interval's own closure.
   const levelMeterRef = useRef<{ intervalId: number } | null>(null)
   const stopRequestedRef = useRef(false)
+  /** Deepgram mode: the Web Audio nodes pumping raw PCM to main. Null in local-Whisper mode. */
+  const streamingRef = useRef<{ source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode; mute: GainNode } | null>(null)
+  const [streaming, setStreaming] = useState(false)
 
   const refreshMicList = useCallback(async () => {
     const devices = await navigator.mediaDevices.enumerateDevices()
@@ -272,6 +276,17 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   )
 
   const cleanupStreams = useCallback(() => {
+    if (streamingRef.current) {
+      const { source, processor, mute } = streamingRef.current
+      processor.onaudioprocess = null
+      source.disconnect()
+      processor.disconnect()
+      mute.disconnect()
+      streamingRef.current = null
+      setStreaming(false)
+      setLiveLevel(0)
+      void window.api.streamStop()
+    }
     micStreamRef.current?.getTracks().forEach((t) => t.stop())
     systemStreamRef.current?.getTracks().forEach((t) => t.stop())
     if (levelMeterRef.current) window.clearInterval(levelMeterRef.current.intervalId)
@@ -285,7 +300,47 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     setSystemAudioLevel(0)
   }, [])
 
-  const start = useCallback(async () => {
+  /**
+   * Deepgram mode: no local segmentation or queue — raw 16-bit PCM goes to main continuously and
+   * Deepgram decides where sentences and speaker turns end. Sends the pre-RNNoise signal on
+   * purpose: RNNoise reshapes voices, which hurts telling speakers apart, and Deepgram handles
+   * table noise well on its own (the browser's own noise suppression is still on).
+   */
+  const startStreaming = useCallback(async (audioCtx: AudioContext, stream: MediaStream) => {
+    setStatus('Connecting to the transcription service…')
+    const { keyterms } = await window.api.streamStart({ sampleRate: audioCtx.sampleRate })
+
+    const source = audioCtx.createMediaStreamSource(stream)
+    // ScriptProcessorNode is deprecated but still supported in Chromium, and avoids shipping a
+    // separate AudioWorklet file just to copy samples out. 4096 frames @ 48kHz ≈ 85ms per send.
+    const processor = audioCtx.createScriptProcessor(4096, 1, 1)
+    const mute = audioCtx.createGain()
+    mute.gain.value = 0 // the processor only runs when connected to the destination; keep it silent
+    source.connect(processor)
+    processor.connect(mute)
+    mute.connect(audioCtx.destination)
+
+    processor.onaudioprocess = (e) => {
+      const input = e.inputBuffer.getChannelData(0)
+      const pcm = new Int16Array(input.length)
+      let peak = 0
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]))
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff
+        const abs = Math.abs(s)
+        if (abs > peak) peak = abs
+      }
+      window.api.streamAudio(pcm.buffer)
+      setLiveLevel(peak)
+    }
+
+    streamingRef.current = { source, processor, mute }
+    setStreaming(true)
+    setRecording(true)
+    setStatus(`Live · ${keyterms.length} key terms from the vault`)
+  }, [])
+
+  const start = useCallback(async (mode: TranscriptionProviderOption = 'local') => {
     // Set before any async work so a Stop click during permission negotiation below is
     // observable once those promises resolve — otherwise start() has no way to notice the
     // session was cancelled out from under it and would barrel ahead into a leaked stream.
@@ -376,6 +431,17 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       return
     }
 
+    if (mode !== 'local') {
+      try {
+        await startStreaming(audioCtx, preSuppressionStream)
+      } catch (err) {
+        cleanupStreams()
+        setStatus('Idle')
+        throw err
+      }
+      return
+    }
+
     let recordingStream = preSuppressionStream
     setStatus('Loading noise suppression…')
     try {
@@ -397,7 +463,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     setStatus('Listening…')
     setQueueDepth(0)
     void runLoop(recordingStream, preSuppressionStream)
-  }, [runLoop, refreshMicList, selectedMicId, includeSystemAudio, cleanupStreams])
+  }, [runLoop, startStreaming, refreshMicList, selectedMicId, includeSystemAudio, cleanupStreams])
 
   const stop = useCallback(() => {
     stopRequestedRef.current = true
@@ -427,6 +493,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     silenceThreshold,
     setSilenceThreshold,
     liveLevel,
+    streaming,
     start,
     stop
   }

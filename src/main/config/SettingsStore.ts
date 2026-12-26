@@ -1,5 +1,12 @@
 import Store from 'electron-store'
-import type { CampaignProfileOverride, WhisperDeviceOption, SettingsView } from '@shared/types'
+import type {
+  CampaignProfileOverride,
+  WhisperDeviceOption,
+  SettingsView,
+  TranscriptionProviderOption,
+  DeepgramLanguageOption
+} from '@shared/types'
+import { DEFAULT_MECHANICS_GROUPS, enabledGroupTerms, type TermGroup } from '@shared/commonMechanicsTerms'
 import type { AppConfig } from './AppConfig'
 
 const DEFAULT_VAULT_ROOT = 'D:\\Documents\\Alchamax'
@@ -7,6 +14,12 @@ const DEFAULT_GEMINI_MODEL = 'gemini-flash-lite-latest'
 const DEFAULT_WHISPER_MODEL = 'onnx-community/whisper-small'
 
 interface SettingsSchema {
+  transcriptionProvider: TranscriptionProviderOption
+  deepgramApiKey: string
+  deepgramLanguage: DeepgramLanguageOption
+  sonioxApiKey: string
+  mechanicsGroups: TermGroup[]
+  transcriptCleanup: boolean
   llmApiKey: string
   llmModelId: string
   whisperModelId: string
@@ -29,6 +42,14 @@ export class SettingsStore {
   constructor() {
     this.store = new Store<SettingsSchema>({
       defaults: {
+        // A cloud provider when a key is available (live speaker labels); local Whisper otherwise.
+        // Soniox first: it handles French sentences with English spell names in them best.
+        transcriptionProvider: process.env.SONIOX_API_KEY ? 'soniox' : process.env.DEEPGRAM_API_KEY ? 'deepgram' : 'local',
+        sonioxApiKey: process.env.SONIOX_API_KEY ?? '',
+        mechanicsGroups: DEFAULT_MECHANICS_GROUPS,
+        transcriptCleanup: true,
+        deepgramApiKey: process.env.DEEPGRAM_API_KEY ?? '',
+        deepgramLanguage: 'multi',
         llmApiKey: process.env.GEMINI_API_KEY ?? '',
         llmModelId: DEFAULT_GEMINI_MODEL,
         whisperModelId: DEFAULT_WHISPER_MODEL,
@@ -47,6 +68,52 @@ export class SettingsStore {
 
   setLLMConfig(apiKey: string, modelId: string): void {
     this.store.set({ llmApiKey: apiKey, llmModelId: modelId })
+  }
+
+  getTranscriptionConfig(): {
+    provider: TranscriptionProviderOption
+    deepgramApiKey: string
+    deepgramLanguage: DeepgramLanguageOption
+    sonioxApiKey: string
+  } {
+    return {
+      provider: this.store.get('transcriptionProvider'),
+      deepgramApiKey: this.store.get('deepgramApiKey'),
+      deepgramLanguage: this.store.get('deepgramLanguage'),
+      sonioxApiKey: this.store.get('sonioxApiKey')
+    }
+  }
+
+  setTranscriptionConfig(
+    config: Partial<{
+      provider: TranscriptionProviderOption
+      deepgramApiKey: string
+      deepgramLanguage: DeepgramLanguageOption
+      sonioxApiKey: string
+    }>
+  ): void {
+    const update: Partial<SettingsSchema> = {}
+    if (config.provider !== undefined) update.transcriptionProvider = config.provider
+    if (config.deepgramApiKey !== undefined) update.deepgramApiKey = config.deepgramApiKey
+    if (config.deepgramLanguage !== undefined) update.deepgramLanguage = config.deepgramLanguage
+    if (config.sonioxApiKey !== undefined) update.sonioxApiKey = config.sonioxApiKey
+    this.store.set(update)
+  }
+
+  getVocabularyConfig(): { mechanicsGroups: TermGroup[]; transcriptCleanup: boolean } {
+    return { mechanicsGroups: this.store.get('mechanicsGroups'), transcriptCleanup: this.store.get('transcriptCleanup') }
+  }
+
+  /** Terms of the enabled groups only — what actually gets used. */
+  getEnabledMechanicsTerms(): string[] {
+    return enabledGroupTerms(this.store.get('mechanicsGroups'))
+  }
+
+  setVocabularyConfig(config: Partial<{ mechanicsGroups: TermGroup[]; transcriptCleanup: boolean }>): void {
+    const update: Partial<SettingsSchema> = {}
+    if (config.mechanicsGroups !== undefined) update.mechanicsGroups = config.mechanicsGroups
+    if (config.transcriptCleanup !== undefined) update.transcriptCleanup = config.transcriptCleanup
+    this.store.set(update)
   }
 
   getWhisperConfig(): { modelId: string; device: WhisperDeviceOption } {
@@ -93,7 +160,13 @@ export class SettingsStore {
     const llm = this.getLLMConfig()
     const whisper = this.getWhisperConfig()
     const vault = this.getVaultConfig()
+    const transcription = this.getTranscriptionConfig()
     return {
+      transcriptionProvider: transcription.provider,
+      deepgramApiKey: transcription.deepgramApiKey,
+      deepgramLanguage: transcription.deepgramLanguage,
+      sonioxApiKey: transcription.sonioxApiKey,
+      ...this.getVocabularyConfig(),
       llmApiKey: llm.apiKey,
       llmModelId: llm.modelId,
       whisperModelId: whisper.modelId,

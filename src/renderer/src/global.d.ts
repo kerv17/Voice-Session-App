@@ -17,7 +17,11 @@ import type {
   SettingsView,
   UpdateSettingsRequest,
   CampaignFolderView,
-  SetCampaignOverrideRequest
+  SetCampaignOverrideRequest,
+  StartLiveStreamRequest,
+  SetSpeakerLabelRequest,
+  SpeakerView,
+  LiveTurnEvent
 } from '@shared/types'
 
 declare global {
@@ -29,6 +33,15 @@ declare global {
       stopSession: () => Promise<void>
       appendTranscript: (request: AppendTranscriptRequest) => Promise<void>
       triggerExtraction: () => Promise<void>
+      generateRecap: () => Promise<ProposalView>
+      streamStart: (request: StartLiveStreamRequest) => Promise<{ keyterms: string[] }>
+      streamAudio: (pcm: ArrayBuffer) => void
+      streamStop: () => Promise<void>
+      listSpeakers: () => Promise<SpeakerView[]>
+      setSpeakerLabel: (request: SetSpeakerLabelRequest) => Promise<SpeakerView[]>
+      listParty: () => Promise<string[]>
+      onLiveTurn: (cb: (event: LiveTurnEvent) => void) => () => void
+      onLiveInterim: (cb: (text: string) => void) => () => void
       listProposals: () => Promise<ProposalView[]>
       approveProposal: (request: ApproveProposalRequest) => Promise<void>
       rejectProposal: (id: string) => Promise<void>
