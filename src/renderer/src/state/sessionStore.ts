@@ -6,9 +6,15 @@ interface SessionStoreState {
   campaigns: CampaignOption[]
   selectedCampaignId: string
   sessionNumber: number
+  /** Recording, including the moments after Stop while the last audio is still being transcribed. */
   sessionActive: boolean
+  /** Recording has ended but the session is still open: its cards can be reviewed and a recap
+   * written, until the next session starts. */
+  reviewing: boolean
   isDryRun: boolean | null
   workingRoot: string | null
+  /** Where this session's audio is saved. */
+  recordingPath: string | null
 
   proposals: ProposalView[]
   mechanicLinks: MechanicLinkView[]
@@ -30,7 +36,10 @@ interface SessionStoreState {
   setCampaigns: (campaigns: CampaignOption[]) => void
   setSelectedCampaignId: (id: string) => void
   setSessionNumber: (n: number) => void
-  sessionStarted: (info: { isDryRun: boolean; workingRoot: string }) => void
+  sessionStarted: (info: { isDryRun: boolean; workingRoot: string; recordingPath?: string }) => void
+  /** Recording ended; keeps cards, speakers and the working-root info for review. */
+  recordingEnded: () => void
+  /** Back to no session at all (e.g. audio failed to start). */
   sessionStopped: () => void
   upsertProposals: (proposals: ProposalView[]) => void
   removeProposal: (id: string) => void
@@ -48,8 +57,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   selectedCampaignId: '',
   sessionNumber: 1,
   sessionActive: false,
+  reviewing: false,
   isDryRun: null,
   workingRoot: null,
+  recordingPath: null,
 
   proposals: [],
   mechanicLinks: [],
@@ -63,9 +74,20 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   setSelectedCampaignId: (id) => set({ selectedCampaignId: id }),
   setSessionNumber: (n) => set({ sessionNumber: n }),
 
-  sessionStarted: ({ isDryRun, workingRoot }) =>
-    set({ sessionActive: true, isDryRun, workingRoot, proposals: [], sessionError: null, speakers: [], interimText: '' }),
-  sessionStopped: () => set({ sessionActive: false, isDryRun: null, workingRoot: null, interimText: '' }),
+  sessionStarted: ({ isDryRun, workingRoot, recordingPath }) =>
+    set({
+      sessionActive: true,
+      reviewing: false,
+      isDryRun,
+      workingRoot,
+      recordingPath: recordingPath ?? null,
+      proposals: [],
+      sessionError: null,
+      speakers: [],
+      interimText: ''
+    }),
+  recordingEnded: () => set({ sessionActive: false, reviewing: true, interimText: '' }),
+  sessionStopped: () => set({ sessionActive: false, reviewing: false, isDryRun: null, workingRoot: null, recordingPath: null, interimText: '' }),
 
   upsertProposals: (incoming) =>
     set((state) => {

@@ -104,7 +104,7 @@ async function main(): Promise<void> {
   const delineatedBlockCount = (brannocContent.match(/<!-- dnd-summarizer:/g) ?? []).length
   console.log(`Brannoc.md has ${delineatedBlockCount} delineated append block(s) (create body + 1 update cycle)`)
 
-  manager.stop()
+  await manager.stop()
 
   console.log(`\n${'='.repeat(70)}\nDone. Inspect the dry-run working root at:\n${info.workingRoot}\n${'='.repeat(70)}`)
 }

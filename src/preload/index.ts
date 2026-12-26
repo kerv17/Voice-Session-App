@@ -23,7 +23,9 @@ import {
   type StartLiveStreamRequest,
   type SetSpeakerLabelRequest,
   type SpeakerView,
-  type LiveTurnEvent
+  type LiveTurnEvent,
+  type UnreviewedWork,
+  type RecordingChunk
 } from '@shared/types'
 
 const api = {
@@ -34,6 +36,7 @@ const api = {
   startSession: (request: StartSessionRequest): Promise<SessionStartedInfo> =>
     ipcRenderer.invoke(IPC_CHANNELS.START_SESSION, request),
   stopSession: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.STOP_SESSION),
+  getUnreviewedWork: (): Promise<UnreviewedWork> => ipcRenderer.invoke(IPC_CHANNELS.GET_UNREVIEWED_WORK),
   appendTranscript: (request: AppendTranscriptRequest): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.APPEND_TRANSCRIPT, request),
   triggerExtraction: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.TRIGGER_EXTRACTION),
@@ -43,6 +46,8 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.STREAM_START, request),
   /** Fire-and-forget: ~10 audio frames a second, no reply needed. */
   streamAudio: (pcm: ArrayBuffer): void => ipcRenderer.send(IPC_CHANNELS.STREAM_AUDIO, pcm),
+  /** Fire-and-forget: one chunk a second for the saved audio file. */
+  recordAudio: (chunk: RecordingChunk): void => ipcRenderer.send(IPC_CHANNELS.RECORD_AUDIO, chunk),
   streamStop: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.STREAM_STOP),
   listSpeakers: (): Promise<SpeakerView[]> => ipcRenderer.invoke(IPC_CHANNELS.LIST_SPEAKERS),
   setSpeakerLabel: (request: SetSpeakerLabelRequest): Promise<SpeakerView[]> =>

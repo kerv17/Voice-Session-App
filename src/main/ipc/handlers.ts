@@ -1,4 +1,5 @@
-import { ipcMain, type WebContents } from 'electron'
+import { join } from 'node:path'
+import { app, ipcMain, type WebContents } from 'electron'
 import {
   IPC_CHANNELS,
   type TranscribeChunkRequest,
@@ -22,12 +23,15 @@ import {
   type SetCampaignOverrideRequest,
   type StartLiveStreamRequest,
   type SetSpeakerLabelRequest,
-  type SpeakerView
+  type SpeakerView,
+  type UnreviewedWork,
+  type RecordingChunk
 } from '@shared/types'
 import { LiveStreamController } from '../transcription/LiveStreamController'
 import type { LocalWhisperProvider } from '../transcription/LocalWhisperProvider'
 import type { PromptVocabulary } from '../transcription/PromptVocabulary'
 import type { SessionManager } from '../session/SessionManager'
+import { SessionAudioRecorder, recordingPath } from '../session/SessionAudioRecorder'
 import type { SettingsStore } from '../config/SettingsStore'
 import { GeminiProvider } from '../llm/GeminiProvider'
 import { UnconfiguredLLMProvider } from '../llm/UnconfiguredLLMProvider'
@@ -81,17 +85,45 @@ export function registerIpcHandlers(
     return sessionManager.listCampaigns()
   })
 
+  // Kept in the app's own data folder: the vault may be synced, and dry-run output is temporary.
+  const recordingsFolder = join(app.getPath('userData'), 'recordings')
+  let recorder: SessionAudioRecorder | null = null
+  const closeRecorder = async (): Promise<void> => {
+    const closing = recorder
+    recorder = null
+    await closing?.close()
+  }
+  ipcMain.on(IPC_CHANNELS.RECORD_AUDIO, (_event, chunk: RecordingChunk) => {
+    recorder?.write(chunk.pcm, chunk.endedAtMs)
+  })
+
   ipcMain.handle(
     IPC_CHANNELS.START_SESSION,
     async (_event, request: StartSessionRequest): Promise<SessionStartedInfo> => {
-      return sessionManager.start(request.campaignId, request.sessionNumber)
+      const info = await sessionManager.start(request.campaignId, request.sessionNumber, request.discardUnreviewed)
+      const startedAtMs = Date.now() - sessionManager.elapsedMs()
+      await closeRecorder()
+      recorder = new SessionAudioRecorder(
+        recordingPath(recordingsFolder, info.campaignId, info.sessionNumber, new Date(startedAtMs)),
+        startedAtMs,
+        (err) => {
+          if (webContents.isDestroyed()) return
+          webContents.send(IPC_CHANNELS.EVENT_SESSION_ERROR, `The session audio is not being saved: ${err.message}`)
+        }
+      )
+      return { ...info, recordingPath: recorder.path }
     }
   )
 
   ipcMain.handle(IPC_CHANNELS.STOP_SESSION, async (): Promise<void> => {
-    // Let Deepgram flush its last words into the session before the session closes.
+    await closeRecorder()
+    // Let the provider flush its last words into the session before the final extraction runs.
     await liveStream.stop()
-    sessionManager.stop()
+    await sessionManager.stop()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.GET_UNREVIEWED_WORK, async (): Promise<UnreviewedWork> => {
+    return sessionManager.unreviewedWork()
   })
 
   ipcMain.handle(

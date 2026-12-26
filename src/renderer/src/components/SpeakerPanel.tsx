@@ -11,7 +11,7 @@ const DM_LABEL = 'MJ'
 export default function SpeakerPanel(): React.JSX.Element | null {
   const speakers = useSessionStore((s) => s.speakers)
   const setSpeakers = useSessionStore((s) => s.setSpeakers)
-  const sessionActive = useSessionStore((s) => s.sessionActive)
+  const sessionActive = useSessionStore((s) => s.sessionActive || s.reviewing)
   const [party, setParty] = useState<string[]>([])
   const [custom, setCustom] = useState<Record<number, string>>({})
 

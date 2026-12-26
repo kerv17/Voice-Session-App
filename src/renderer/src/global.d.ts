@@ -21,7 +21,9 @@ import type {
   StartLiveStreamRequest,
   SetSpeakerLabelRequest,
   SpeakerView,
-  LiveTurnEvent
+  LiveTurnEvent,
+  UnreviewedWork,
+  RecordingChunk
 } from '@shared/types'
 
 declare global {
@@ -31,11 +33,13 @@ declare global {
       listCampaigns: () => Promise<CampaignOption[]>
       startSession: (request: StartSessionRequest) => Promise<SessionStartedInfo>
       stopSession: () => Promise<void>
+      getUnreviewedWork: () => Promise<UnreviewedWork>
       appendTranscript: (request: AppendTranscriptRequest) => Promise<void>
       triggerExtraction: () => Promise<void>
       generateRecap: () => Promise<ProposalView>
       streamStart: (request: StartLiveStreamRequest) => Promise<{ keyterms: string[] }>
       streamAudio: (pcm: ArrayBuffer) => void
+      recordAudio: (chunk: RecordingChunk) => void
       streamStop: () => Promise<void>
       listSpeakers: () => Promise<SpeakerView[]>
       setSpeakerLabel: (request: SetSpeakerLabelRequest) => Promise<SpeakerView[]>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { blobToMono16k } from '../audio'
 import { suppressNoise } from '../noiseSuppression'
+import { recordToFile } from '../sessionRecorder'
 import type { TranscriptQuality, TranscriptionProviderOption } from '@shared/types'
 
 // Segments end on a detected pause rather than a blind timer, so cuts land between sentences
@@ -73,8 +74,12 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   setSilenceThreshold: (v: number) => void
   liveLevel: number
   streaming: boolean
+  /** Set when the audio file couldn't be started; the session itself carries on. */
+  fileRecordingError: string | null
   start: (mode?: TranscriptionProviderOption) => Promise<void>
-  stop: () => void
+  /** Stops recording; resolves once everything already captured has been transcribed and passed to
+   * onTranscribed (or, when streaming, once the provider has returned its last words). */
+  stop: () => Promise<void>
 } {
   const [recording, setRecording] = useState(false)
   const [status, setStatus] = useState('Idle')
@@ -103,9 +108,13 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   // Only intervalId is ever read back — analyser/data live in the interval's own closure.
   const levelMeterRef = useRef<{ intervalId: number } | null>(null)
   const stopRequestedRef = useRef(false)
+  /** Local mode: `captured` settles when the last segment is recorded, `drained` when it's transcribed. */
+  const loopRef = useRef<{ captured: Promise<void>; drained: Promise<void> } | null>(null)
   /** Deepgram mode: the Web Audio nodes pumping raw PCM to main. Null in local-Whisper mode. */
   const streamingRef = useRef<{ source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode; mute: GainNode } | null>(null)
   const [streaming, setStreaming] = useState(false)
+  const fileRecorderRef = useRef<{ stop: () => Promise<void> } | null>(null)
+  const [fileRecordingError, setFileRecordingError] = useState<string | null>(null)
 
   const refreshMicList = useCallback(async () => {
     const devices = await navigator.mediaDevices.enumerateDevices()
@@ -169,7 +178,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   )
 
   const runLoop = useCallback(
-    async (recordingStream: MediaStream, monitorStream: MediaStream) => {
+    (recordingStream: MediaStream, monitorStream: MediaStream): { captured: Promise<void>; drained: Promise<void> } => {
       // Silence/boundary detection watches monitorStream — the pre-RNNoise signal — rather than
       // recordingStream (what actually gets recorded/sent to Whisper). RNNoise is a suppression
       // filter, not just a gate: it legitimately scales down real speech's peak amplitude too, so
@@ -201,13 +210,19 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       // never stop being captured just because a previous chunk is still being processed.
       // Finished segments go on a queue instead of being awaited inline here.
       const captureLoop = (async () => {
-        while (!stopRequestedRef.current) {
-          const segment = await recordSegment(recordingStream, getLevel, getThreshold)
-          if (stopRequestedRef.current) break
-          queue.push(segment)
-          setQueueDepth(queue.length)
+        try {
+          while (!stopRequestedRef.current) {
+            // Stop cuts the current segment short rather than discarding it: the last words of the
+            // session are in there, so it's queued like any other.
+            queue.push(await recordSegment(recordingStream, getLevel, getThreshold))
+            setQueueDepth(queue.length)
+          }
+        } catch (err) {
+          console.error('Recording failed', err)
+          setStatus(`Error: ${(err as Error).message}`)
+        } finally {
+          capturing = false
         }
-        capturing = false
       })()
 
       // Transcribes queued blobs strictly in order, one at a time — concurrent overlapping
@@ -215,6 +230,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       // transcription can't keep up with the recording pace, the queue backs up rather than
       // audio being dropped; queueDepth surfaces that backlog instead of hiding it. Keeps
       // draining after Stop is pressed so a chunk already captured doesn't get discarded.
+      const idleStatus = (): string => (stopRequestedRef.current ? 'Transcribing the last part…' : 'Listening…')
       const processLoop = (async () => {
         while (capturing || queue.length > 0) {
           if (queue.length === 0) {
@@ -231,7 +247,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
           // post-hoc quality classification below. hadSpeech was measured on the pre-suppression
           // signal (see runLoop) so RNNoise quieting real speech doesn't get misread as silence.
           if (!hadSpeech) {
-            setStatus('Listening…')
+            setStatus(idleStatus())
             continue
           }
 
@@ -256,7 +272,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
                 quality: result.quality
               })
             }
-            setStatus('Listening…')
+            setStatus(idleStatus())
           } catch (err) {
             console.error('Transcription failed', err)
             setStatus(`Error: ${(err as Error).message}`)
@@ -264,18 +280,19 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
         }
       })()
 
-      try {
-        await Promise.all([captureLoop, processLoop])
-      } finally {
+      const captured = captureLoop.finally(() => {
         window.clearInterval(uiLevelIntervalId)
         setLiveLevel(0)
         void silenceCtx.close()
-      }
+      })
+      return { captured, drained: processLoop }
     },
     [recordSegment]
   )
 
   const cleanupStreams = useCallback(() => {
+    void fileRecorderRef.current?.stop()
+    fileRecorderRef.current = null
     if (streamingRef.current) {
       const { source, processor, mute } = streamingRef.current
       processor.onaudioprocess = null
@@ -309,6 +326,11 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
   const startStreaming = useCallback(async (audioCtx: AudioContext, stream: MediaStream) => {
     setStatus('Connecting to the transcription service…')
     const { keyterms } = await window.api.streamStart({ sampleRate: audioCtx.sampleRate })
+    if (stopRequestedRef.current) {
+      // Stopped while connecting: close the connection instead of streaming into a stopped session.
+      await window.api.streamStop()
+      return
+    }
 
     const source = audioCtx.createMediaStreamSource(stream)
     // ScriptProcessorNode is deprecated but still supported in Chromium, and avoids shipping a
@@ -431,6 +453,20 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
       return
     }
 
+    // Started before transcription so the file also covers the time spent connecting. Takes the
+    // signal before RNNoise: a later pass can still clean it up, but can't undo the cleaning.
+    setFileRecordingError(null)
+    try {
+      fileRecorderRef.current = await recordToFile(preSuppressionStream)
+    } catch (err) {
+      console.error('Could not record the session audio', err)
+      setFileRecordingError((err as Error).message)
+    }
+    if (stopRequestedRef.current) {
+      cleanupStreams()
+      return
+    }
+
     if (mode !== 'local') {
       try {
         await startStreaming(audioCtx, preSuppressionStream)
@@ -462,13 +498,26 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     setRecording(true)
     setStatus('Listening…')
     setQueueDepth(0)
-    void runLoop(recordingStream, preSuppressionStream)
+    loopRef.current = runLoop(recordingStream, preSuppressionStream)
   }, [runLoop, startStreaming, refreshMicList, selectedMicId, includeSystemAudio, cleanupStreams])
 
-  const stop = useCallback(() => {
+  const stop = useCallback(async () => {
     stopRequestedRef.current = true
+    const loop = loopRef.current
+    loopRef.current = null
+    const wasStreaming = streamingRef.current !== null
+    if (loop) {
+      setStatus('Transcribing the last part…')
+      await loop.captured // the mic must stay open until the last segment is closed
+    }
+    await fileRecorderRef.current?.stop() // hands over the last samples while the mic is still open
     cleanupStreams()
     setRecording(false)
+    if (loop) await loop.drained
+    if (wasStreaming) {
+      setStatus('Waiting for the last words…')
+      await window.api.streamStop() // joins the stop that cleanupStreams already started
+    }
     setStatus('Idle')
   }, [cleanupStreams])
 
@@ -494,6 +543,7 @@ export function useAudioCapture({ language, onTranscribed }: UseAudioCaptureOpti
     setSilenceThreshold,
     liveLevel,
     streaming,
+    fileRecordingError,
     start,
     stop
   }

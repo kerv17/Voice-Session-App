@@ -14,6 +14,7 @@ type LiveStream = DeepgramStream | SonioxStream
  */
 export class LiveStreamController {
   private stream: LiveStream | null = null
+  private stopping: Promise<void> | null = null
 
   constructor(
     private readonly sessionManager: SessionManager,
@@ -27,7 +28,7 @@ export class LiveStreamController {
 
   async start(sampleRate: number): Promise<{ keyterms: string[] }> {
     if (this.stream) await this.stop()
-    if (!this.sessionManager.isSessionActive()) throw new Error('Start a session before streaming audio')
+    if (!this.sessionManager.isRecording()) throw new Error('Start a session before streaming audio')
     const config = this.settings.getTranscriptionConfig()
     let stream: LiveStream
     let keyterms: string[]
@@ -69,10 +70,17 @@ export class LiveStreamController {
     this.stream?.sendAudio(pcm)
   }
 
+  /** Waits for the provider's last results. Safe to call again while that's in progress: every
+   * caller waits, so nobody closes the session before the last words have been recorded. */
   async stop(): Promise<void> {
+    if (this.stopping) return this.stopping
     const stream = this.stream
     this.stream = null
-    if (stream) await stream.stop()
+    if (!stream) return
+    this.stopping = stream.stop().finally(() => {
+      this.stopping = null
+    })
+    return this.stopping
   }
 
   private send(channel: string, payload: unknown): void {

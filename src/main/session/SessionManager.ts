@@ -34,7 +34,8 @@ import type {
   PromptEntityKind,
   CampaignFolderView,
   CampaignProfileOverride,
-  SpeakerView
+  SpeakerView,
+  UnreviewedWork
 } from '@shared/types'
 
 const EXTRACTION_INTERVAL_MS = 100_000 // ~100s, within the plan's 90-120s target cadence
@@ -49,7 +50,13 @@ interface ActiveSession {
   scheduler: ExtractionScheduler
   ctx: OrchestratorContext
   language: string
-  extracting: boolean
+  /** 'recording' until stop() is called; then 'review': no more audio, but the session stays open
+   * so its pending cards can still be approved, until the next start() replaces it. */
+  phase: 'recording' | 'review'
+  /** The extraction cycle currently running, if any. */
+  cycle: Promise<void> | null
+  /** Set by the first stop() call; later calls wait on the same work. */
+  stopping: Promise<void> | null
   transcriptLog: SessionTranscriptLog
   startedAtMs: number
   /** Diarization speaker number -> name the DM assigned ("MJ", a PC name, …). */
@@ -146,8 +153,19 @@ export class SessionManager extends EventEmitter {
     )
   }
 
-  isSessionActive(): boolean {
-    return this.active !== null
+  /** True while audio is being recorded: false once stopped, even though the cards of a stopped
+   * session can still be reviewed. */
+  isRecording(): boolean {
+    return this.active?.phase === 'recording'
+  }
+
+  /** What starting a new session would throw away from the previous one. */
+  unreviewedWork(): UnreviewedWork {
+    if (!this.active) return { pendingCards: 0, unanalysedTranscript: false }
+    return {
+      pendingCards: this.active.session.allPending().length,
+      unanalysedTranscript: this.active.cycle !== null || this.active.buffer.hasUnprocessed()
+    }
   }
 
   /** Milliseconds since the active session started (0 when none is active). */
@@ -155,8 +173,16 @@ export class SessionManager extends EventEmitter {
     return this.active ? Date.now() - this.active.startedAtMs : 0
   }
 
-  async start(campaignId: string, sessionNumber: number): Promise<SessionStartedInfo> {
-    if (this.active) throw new Error('A session is already active — stop it before starting a new one')
+  /** Starting replaces a stopped session, so it refuses to while that one still has cards to review
+   * (or transcript to analyse) unless `discardUnreviewed` says that's intended. */
+  async start(campaignId: string, sessionNumber: number, discardUnreviewed = false): Promise<SessionStartedInfo> {
+    if (this.active?.phase === 'recording') {
+      throw new Error('A session is already active — stop it before starting a new one')
+    }
+    const { pendingCards, unanalysedTranscript } = this.unreviewedWork()
+    if (!discardUnreviewed && (pendingCards > 0 || unanalysedTranscript)) {
+      throw new Error('The previous session still has cards to review')
+    }
 
     const discovered = await discoverCampaigns(this.appConfig.vaultRootPath, undefined, this.campaignOverrides)
     const found = discovered.find((c) => c.recognized && c.profile.id === campaignId)
@@ -198,7 +224,9 @@ export class SessionManager extends EventEmitter {
       scheduler,
       ctx,
       language: profile.language,
-      extracting: false,
+      phase: 'recording',
+      cycle: null,
+      stopping: null,
       transcriptLog,
       startedAtMs: startedAt.getTime(),
       speakerLabels: new Map(),
@@ -217,11 +245,25 @@ export class SessionManager extends EventEmitter {
     return { campaignId, sessionNumber, isDryRun, workingRoot }
   }
 
-  stop(): void {
-    if (!this.active) return
-    this.active.scheduler.stop()
-    void this.active.transcriptLog.flush()
-    this.active = null
+  /**
+   * Ends the recording, not the session: analyses whatever was said since the last extraction
+   * cycle, then leaves every pending card open for review (see ActiveSession.phase). Resolves once
+   * that last analysis is done. Call it only after the last transcribed text has been appended.
+   */
+  async stop(): Promise<void> {
+    const active = this.active
+    if (!active) return
+    active.stopping ??= this.finishRecording(active)
+    await active.stopping
+  }
+
+  private async finishRecording(active: ActiveSession): Promise<void> {
+    active.phase = 'review'
+    active.scheduler.stop()
+    // A cycle already running took its slice before the last words arrived, so it's not enough.
+    if (active.cycle) await active.cycle
+    await this.runCycle(active)
+    await active.transcriptLog.flush()
   }
 
   /** Full candidate pool for the active campaign's Whisper prompt picker — every known NPC/
@@ -386,13 +428,28 @@ export class SessionManager extends EventEmitter {
   }
 
   private async tick(): Promise<void> {
-    const active = this.active
-    if (!active || active.extracting || !active.buffer.hasUnprocessed()) return
+    if (this.active) await this.runCycle(this.active)
+  }
 
-    active.extracting = true
+  /** Runs one extraction cycle, or waits for the one already running. */
+  private runCycle(active: ActiveSession): Promise<void> {
+    if (active.cycle) return active.cycle
+    if (!active.buffer.hasUnprocessed()) return Promise.resolve()
+    active.cycle = this.extractPending(active).finally(() => {
+      active.cycle = null
+    })
+    return active.cycle
+  }
+
+  private async extractPending(active: ActiveSession): Promise<void> {
+    let extracted = false
     try {
       const slice = active.buffer.takeUnprocessedSlice()
-      const result = await runExtractionCycle(active.ctx, active.session, slice, active.language)
+      const result = await runExtractionCycle(active.ctx, active.session, slice, active.language, () => {
+        extracted = true
+      })
+      // Replaced by a new session meanwhile: its cards would mix with (and share ids with) the new ones.
+      if (this.active !== active) return
       const payload: ExtractionCycleEvent = {
         proposals: result.touchedProposals.map((p) => this.toProposalView(p)),
         mechanicLinks: result.mechanicLinks.map(
@@ -408,16 +465,23 @@ export class SessionManager extends EventEmitter {
       }
       this.emit('proposals', payload)
     } catch (err) {
-      this.emit('error', (err as Error).message)
-    } finally {
-      active.extracting = false
+      if (this.active !== active) return
+      const message = (err as Error).message
+      // After Stop there is no later cycle to carry on with, so keep the slice for a manual retry.
+      // While recording it is still skipped: a slice that always fails would block all later ones.
+      if (active.phase === 'review' && !extracted) {
+        active.buffer.restoreLastSlice()
+        this.emit('error', `The last part of the session was not analysed: ${message}. Click "Extract now" to retry.`)
+      } else {
+        this.emit('error', message)
+      }
     }
   }
 
   /**
    * Writes the end-of-session recap from the whole transcript and queues it for review like any
-   * other proposal (nothing lands on disk until approved). Run it before stopping the session —
-   * approval needs the session to still be active. Safe to run again: it regenerates the same
+   * other proposal (nothing lands on disk until approved). Works during the session or after
+   * stopping, until the next one starts. Safe to run again: it regenerates the same
    * pending proposal (same path) rather than adding a second one.
    */
   async generateRecap(): Promise<ProposalView> {

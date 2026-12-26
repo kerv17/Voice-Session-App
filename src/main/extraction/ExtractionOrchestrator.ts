@@ -62,7 +62,10 @@ export async function runExtractionCycle(
   ctx: OrchestratorContext,
   session: SessionState,
   transcriptSlice: string,
-  language: string
+  language: string,
+  /** Called once the LLM has answered, before anything is merged into the session: a failure up to
+   * this point left the session untouched, so the same slice can safely be tried again. */
+  onExtracted?: () => void
 ): Promise<ExtractionCycleResult> {
   const { profile, campaignRootAbsolute, reader, matcher, cli, extractor } = ctx
   // Advance before building context so staleness is measured against previous cycles' activity,
@@ -71,6 +74,7 @@ export async function runExtractionCycle(
   const { fresh, stale } = session.knownContextEntities()
   const knownContext = buildKnownContextBlock(fresh, stale)
   const extraction = await extractor.extract({ transcriptSlice, language, knownContext })
+  onExtracted?.()
   const date = new Date().toISOString().slice(0, 10)
   const touched: TrackedProposal[] = []
 

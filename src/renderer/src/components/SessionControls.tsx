@@ -20,9 +20,13 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
   const selectedCampaignId = useSessionStore((s) => s.selectedCampaignId)
   const sessionNumber = useSessionStore((s) => s.sessionNumber)
   const sessionActive = useSessionStore((s) => s.sessionActive)
+  const reviewing = useSessionStore((s) => s.reviewing)
+  const pendingCount = useSessionStore((s) => s.proposals.length)
   const isDryRun = useSessionStore((s) => s.isDryRun)
   const workingRoot = useSessionStore((s) => s.workingRoot)
+  const recordingPath = useSessionStore((s) => s.recordingPath)
   const storeSessionStarted = useSessionStore((s) => s.sessionStarted)
+  const storeRecordingEnded = useSessionStore((s) => s.recordingEnded)
   const storeSessionStopped = useSessionStore((s) => s.sessionStopped)
   const getHallucinationOverride = useSessionStore((s) => s.getHallucinationOverride)
 
@@ -83,6 +87,10 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
     }
   }, [onTranscriptLine, setSpeakers, setInterimText])
 
+  /** 'transcribing': waiting for the last audio to become text. 'analysing': that text is going
+   * through a final extraction; cards can already be reviewed meanwhile. */
+  const [finishing, setFinishing] = useState<'transcribing' | 'analysing' | null>(null)
+
   const startSession = useCallback(async () => {
     setStartError(null)
     if (!selectedCampaignId) {
@@ -90,9 +98,22 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
       return
     }
     try {
+      const { pendingCards, unanalysedTranscript } = await window.api.getUnreviewedWork()
+      const discardUnreviewed = pendingCards > 0 || unanalysedTranscript
+      if (discardUnreviewed) {
+        const lost = [
+          pendingCards > 0 ? `${pendingCards} card${pendingCards > 1 ? 's' : ''} not yet approved or rejected` : null,
+          unanalysedTranscript ? 'a last part that has not been analysed' : null
+        ].filter(Boolean)
+        const ok = window.confirm(
+          `The previous session still has ${lost.join(' and ')}. Starting a new session discards this. Start anyway?`
+        )
+        if (!ok) return
+      }
       const settings = await window.api.getSettings()
-      const info = await window.api.startSession({ campaignId: selectedCampaignId, sessionNumber })
+      const info = await window.api.startSession({ campaignId: selectedCampaignId, sessionNumber, discardUnreviewed })
       storeSessionStarted(info)
+      setFinishing(null) // the previous session's last analysis may still have been running
       try {
         await audio.start(settings.transcriptionProvider)
       } catch (err) {
@@ -106,11 +127,19 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
     }
   }, [selectedCampaignId, sessionNumber, storeSessionStarted, storeSessionStopped, audio])
 
-  const stopSession = useCallback(() => {
-    audio.stop()
-    void window.api.stopSession()
-    storeSessionStopped()
-  }, [audio, storeSessionStopped])
+  const stopSession = useCallback(async () => {
+    setFinishing('transcribing')
+    try {
+      await audio.stop()
+      storeRecordingEnded()
+      setFinishing('analysing')
+      await window.api.stopSession()
+    } catch (err) {
+      setStartError((err as Error).message)
+    } finally {
+      setFinishing(null)
+    }
+  }, [audio, storeRecordingEnded])
 
   const [extracting, setExtracting] = useState(false)
   const extractNow = useCallback(async () => {
@@ -140,8 +169,12 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
   return (
     <div style={{ marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <button onClick={sessionActive ? stopSession : startSession} style={{ padding: '8px 16px', fontSize: 14 }}>
-          {sessionActive ? 'Stop Session' : 'Start Session'}
+        <button
+          onClick={() => void (sessionActive ? stopSession() : startSession())}
+          disabled={finishing === 'transcribing'}
+          style={{ padding: '8px 16px', fontSize: 14 }}
+        >
+          {finishing === 'transcribing' ? 'Finishing…' : sessionActive ? 'Stop Session' : 'Start Session'}
         </button>
         <CampaignSelector disabled={sessionActive} />
         <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={sessionActive}>
@@ -170,16 +203,16 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
           />{' '}
           Include system audio
         </label>
-        {sessionActive && (
-          <button onClick={() => void extractNow()} disabled={extracting} style={{ padding: '4px 10px', fontSize: 12 }}>
+        {(sessionActive || reviewing) && (
+          <button onClick={() => void extractNow()} disabled={extracting || finishing !== null} style={{ padding: '4px 10px', fontSize: 12 }}>
             {extracting ? 'Extracting…' : 'Extract now'}
           </button>
         )}
-        {sessionActive && (
+        {(sessionActive || reviewing) && (
           <button
             onClick={() => void generateRecap()}
-            disabled={recapping}
-            title="Writes the end-of-session recap from the full transcript and adds it to the review queue. Approve it before stopping the session."
+            disabled={recapping || finishing !== null}
+            title="Writes the end-of-session recap from the full transcript and adds it to the review queue. Also works after stopping, until you start the next session."
             style={{ padding: '4px 10px', fontSize: 12 }}
           >
             {recapping ? 'Writing recap…' : 'Session recap'}
@@ -195,11 +228,35 @@ export default function SessionControls({ onTranscriptLine }: SessionControlsPro
 
       {startError && <div style={{ color: '#ff6b6b', fontSize: 12, marginTop: 6 }}>{startError}</div>}
 
-      {sessionActive && (
+      {finishing === 'analysing' && (
+        <div style={{ color: '#e5a94a', fontSize: 12, marginTop: 6 }}>Analysing the last part of the session…</div>
+      )}
+
+      {reviewing && finishing === null && (
+        <div style={{ fontSize: 12, marginTop: 6 }}>
+          Recording stopped.{' '}
+          {pendingCount > 0
+            ? `${pendingCount} card${pendingCount > 1 ? 's' : ''} left to review. They stay here until you start a new session or close the app.`
+            : 'No cards left to review.'}
+        </div>
+      )}
+
+      {(sessionActive || reviewing) && (
         <div style={{ fontSize: 11, opacity: 0.7, marginTop: 6 }}>
           {isDryRun ? 'Dry-run — writing to a scratch copy:' : 'LIVE — writing directly to the real vault:'}{' '}
           <code>{workingRoot}</code>
-          {' · '}extraction runs automatically every ~100s, or click "Extract now" to force a cycle immediately
+          {sessionActive && ' · extraction runs automatically every ~100s, or click "Extract now" to force a cycle immediately'}
+        </div>
+      )}
+
+      {(sessionActive || reviewing) && recordingPath && !audio.fileRecordingError && (
+        <div style={{ fontSize: 11, opacity: 0.7, marginTop: 6 }}>
+          Audio file (stays on this computer): <code>{recordingPath}</code>
+        </div>
+      )}
+      {audio.fileRecordingError && (
+        <div style={{ color: '#ff6b6b', fontSize: 12, marginTop: 6 }}>
+          The session audio is not being saved: {audio.fileRecordingError}
         </div>
       )}
 

@@ -42,3 +42,21 @@ describe('sessionStore — hallucination overrides', () => {
     expect(useSessionStore.getState().getHallucinationOverride('Stellarius')).toBe(true)
   })
 })
+
+describe('sessionStore — end of recording', () => {
+  it('keeps the cards and speakers for review, until the next session starts', () => {
+    const store = useSessionStore.getState()
+    store.sessionStarted({ isDryRun: true, workingRoot: '/tmp/x' })
+    store.upsertProposals([
+      { id: 'p1', kind: 'npc', action: 'create', displayPath: 'a.md', summary: 'a', content: 'a' }
+    ])
+    store.setSpeakers([{ id: 0, label: 'MJ', named: true }])
+    store.recordingEnded()
+    expect(useSessionStore.getState()).toMatchObject({ sessionActive: false, reviewing: true, workingRoot: '/tmp/x' })
+    expect(useSessionStore.getState().proposals).toHaveLength(1)
+    expect(useSessionStore.getState().speakers).toHaveLength(1)
+
+    store.sessionStarted({ isDryRun: true, workingRoot: '/tmp/y' })
+    expect(useSessionStore.getState()).toMatchObject({ sessionActive: true, reviewing: false, proposals: [] })
+  })
+})

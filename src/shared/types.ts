@@ -7,12 +7,14 @@ export const IPC_CHANNELS = {
   LIST_CAMPAIGNS: 'session:listCampaigns',
   START_SESSION: 'session:start',
   STOP_SESSION: 'session:stop',
+  GET_UNREVIEWED_WORK: 'session:getUnreviewedWork',
   APPEND_TRANSCRIPT: 'session:appendTranscript',
   TRIGGER_EXTRACTION: 'session:triggerExtraction',
   GENERATE_RECAP: 'session:generateRecap',
   STREAM_START: 'transcription:streamStart',
   STREAM_AUDIO: 'transcription:streamAudio',
   STREAM_STOP: 'transcription:streamStop',
+  RECORD_AUDIO: 'session:recordAudio',
   LIST_SPEAKERS: 'session:listSpeakers',
   SET_SPEAKER_LABEL: 'session:setSpeakerLabel',
   LIST_PARTY: 'session:listParty',
@@ -69,6 +71,15 @@ export interface CampaignOption {
 export interface StartSessionRequest {
   campaignId: string
   sessionNumber: number
+  /** The user confirmed that the previous session's unreviewed cards can be thrown away. */
+  discardUnreviewed?: boolean
+}
+
+/** What a stopped session still holds that starting a new one would throw away. */
+export interface UnreviewedWork {
+  pendingCards: number
+  /** Some transcript hasn't been through extraction (still running, or it failed). */
+  unanalysedTranscript: boolean
 }
 
 export interface SessionStartedInfo {
@@ -79,6 +90,19 @@ export interface SessionStartedInfo {
   isDryRun: boolean
   /** Where dry-run writes are actually landing, shown to the user for transparency. */
   workingRoot: string
+  /** The WAV file this session's audio is saved to. */
+  recordingPath?: string
+}
+
+/** Sample rate of the saved session audio: what speech models work at, so nothing useful to a
+ * second transcription pass is lost, at ~115 MB per hour. */
+export const RECORDING_SAMPLE_RATE = 16000
+
+/** A piece of session audio for the saved file: mono 16-bit PCM at RECORDING_SAMPLE_RATE. */
+export interface RecordingChunk {
+  pcm: ArrayBuffer
+  /** Wall-clock time at which the last sample was captured. */
+  endedAtMs: number
 }
 
 export interface SpeakerView {
